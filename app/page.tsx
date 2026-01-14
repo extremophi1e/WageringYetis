@@ -1,6 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
+import { Howl } from "howler";
+import { useEffect, useRef, useState } from "react";
 
 type TileType = "vowel" | "consonant";
 
@@ -10,9 +12,18 @@ type Player = {
   keptTiles: string[];
   incomingTile: string | null;
   eliminatedRound: number | null;
+  lastCommitWords: string[];
 };
 
 type Phase = "setup" | "draw" | "collect" | "commit" | "complete";
+type SoundName =
+  | "start"
+  | "draw"
+  | "collect"
+  | "commit"
+  | "error"
+  | "eliminate"
+  | "toggle";
 
 const TILE_DISTRIBUTION = [
   { letter: "A", count: 13, type: "vowel" },
@@ -71,6 +82,15 @@ const COMMITMENTS = [
 ];
 
 const VOWELS = new Set(["A", "E", "I", "O", "U"]);
+const SOUND_FILES: Record<SoundName, string> = {
+  start: "/sfx/start.wav",
+  draw: "/sfx/draw.wav",
+  collect: "/sfx/collect.wav",
+  commit: "/sfx/commit.wav",
+  error: "/sfx/error.wav",
+  eliminate: "/sfx/eliminate.wav",
+  toggle: "/sfx/collect.wav",
+};
 
 const createBag = () =>
   TILE_DISTRIBUTION.reduce<Record<string, number>>((acc, tile) => {
@@ -169,6 +189,8 @@ export default function Home() {
   const [dictionary, setDictionary] = useState<Set<string> | null>(null);
   const [dictionaryLoading, setDictionaryLoading] = useState(false);
   const [dictionaryError, setDictionaryError] = useState<string | null>(null);
+  const [soundEnabled, setSoundEnabled] = useState(false);
+  const soundsRef = useRef<Record<SoundName, Howl> | null>(null);
 
   const steps = STEPS;
   const commitments = COMMITMENTS;
@@ -182,18 +204,24 @@ export default function Home() {
       : "Dictionary offline";
 
   const renderTiles = (letters: string[], size: "sm" | "md" = "md") => (
-    <div className="flex flex-wrap gap-2">
-      {letters.map((tile, index) => (
-        <span
-          key={`${tile}-${index}`}
-          className={`relative inline-flex items-center justify-center rounded-md border border-[#5a3d20] bg-[linear-gradient(145deg,_#f7e3b4,_#e4c78f)] text-[#3b2a12] shadow-[0_2px_0_#b08a55,_0_6px_14px_rgba(0,0,0,0.15)] ${
-            size === "sm" ? "h-8 w-8 text-base" : "h-10 w-10 text-lg"
-          }`}
-        >
-          <span className="font-semibold">{tile}</span>
-        </span>
-      ))}
-    </div>
+    <motion.div layout className="flex flex-wrap gap-2">
+      <AnimatePresence mode="popLayout">
+        {letters.map((tile, index) => (
+          <motion.span
+            key={`${tile}-${index}`}
+            layout
+            initial={{ scale: 0.8, opacity: 0, y: -6 }}
+            animate={{ scale: 1, opacity: 1, y: 0 }}
+            exit={{ scale: 0.8, opacity: 0, y: 6 }}
+            className={`relative inline-flex items-center justify-center rounded-md border border-[#5a3d20] bg-[linear-gradient(145deg,_#f7e3b4,_#e4c78f)] text-[#3b2a12] shadow-[0_2px_0_#b08a55,_0_6px_14px_rgba(0,0,0,0.15)] ${
+              size === "sm" ? "h-8 w-8 text-base" : "h-10 w-10 text-lg"
+            }`}
+          >
+            <span className="font-semibold">{tile}</span>
+          </motion.span>
+        ))}
+      </AnimatePresence>
+    </motion.div>
   );
 
   const resetTurnState = () => {
@@ -204,6 +232,14 @@ export default function Home() {
     setWords(["", ""]);
     setCommitError(null);
     setIncomingRevealed(false);
+  };
+
+  const playSound = (name: SoundName) => {
+    if (!soundEnabled) {
+      return;
+    }
+    const sound = soundsRef.current?.[name];
+    sound?.play();
   };
 
   useEffect(() => {
@@ -245,6 +281,25 @@ export default function Home() {
     };
   }, []);
 
+  useEffect(() => {
+    soundsRef.current = {
+      start: new Howl({ src: [SOUND_FILES.start], volume: 0.5 }),
+      draw: new Howl({ src: [SOUND_FILES.draw], volume: 0.5 }),
+      collect: new Howl({ src: [SOUND_FILES.collect], volume: 0.45 }),
+      commit: new Howl({ src: [SOUND_FILES.commit], volume: 0.6 }),
+      error: new Howl({ src: [SOUND_FILES.error], volume: 0.6 }),
+      eliminate: new Howl({ src: [SOUND_FILES.eliminate], volume: 0.6 }),
+      toggle: new Howl({ src: [SOUND_FILES.toggle], volume: 0.4 }),
+    };
+    return () => {
+      if (!soundsRef.current) {
+        return;
+      }
+      Object.values(soundsRef.current).forEach((sound) => sound.unload());
+      soundsRef.current = null;
+    };
+  }, []);
+
   const startGame = () => {
     let nextBag = createBag();
     const roster = Array.from({ length: playerCount }, (_, index) => {
@@ -261,6 +316,7 @@ export default function Home() {
         keptTiles: tile ? [tile] : [],
         incomingTile: null,
         eliminatedRound: null,
+        lastCommitWords: [],
       };
     });
     setPlayers(roster);
@@ -271,6 +327,7 @@ export default function Home() {
     setPhase("draw");
     setWinnerText(null);
     resetTurnState();
+    playSound("start");
   };
 
   const handleDraw = () => {
@@ -280,6 +337,7 @@ export default function Home() {
     const nextTile = drawRandomTile(bag, drawType);
     if (!nextTile) {
       setCommitError("No tiles left in that pool.");
+      playSound("error");
       return;
     }
     setBag((prev) => ({
@@ -288,28 +346,21 @@ export default function Home() {
     }));
     setDrawnTile(nextTile);
     setCommitError(null);
-    setPhase("collect");
-  };
-
-  const handleCollect = () => {
-    if (!currentPlayer) {
-      return;
-    }
-    setCollectedTile(currentPlayer.incomingTile);
-    setPlayers((prev) =>
-      prev.map((player, index) =>
-        index === currentPlayerIndex
-          ? { ...player, incomingTile: null }
-          : player,
-      ),
-    );
-    setIncomingRevealed(true);
-    if (currentPlayer.incomingTile) {
+    if (currentPlayer) {
+      setCollectedTile(currentPlayer.incomingTile);
+      setPlayers((prev) =>
+        prev.map((player, index) =>
+          index === currentPlayerIndex
+            ? { ...player, incomingTile: null }
+            : player,
+        ),
+      );
+      setIncomingRevealed(true);
       setSelectedAddTile("drawn");
-    } else {
-      setSelectedAddTile("drawn");
+      playSound("collect");
     }
     setPhase("commit");
+    playSound("draw");
   };
 
   const handleCommit = () => {
@@ -322,18 +373,21 @@ export default function Home() {
           ? "Dictionary is still loading."
           : dictionaryError ?? "Dictionary unavailable.",
       );
+      playSound("error");
       return;
     }
     const addTileSource = selectedAddTile ?? "drawn";
     const addTile = addTileSource === "drawn" ? drawnTile : collectedTile;
     if (!addTile) {
       setCommitError("Select a tile to add to your words.");
+      playSound("error");
       return;
     }
 
     const trimmedWords = words.slice(0, wordCount).map(normalizeWord);
     if (trimmedWords.some((word) => word.length === 0)) {
       setCommitError("Enter at least one letter for each word.");
+      playSound("error");
       return;
     }
     const invalidWords = trimmedWords.filter(
@@ -341,10 +395,12 @@ export default function Home() {
     );
     if (invalidWords.length > 0) {
       setCommitError(`Not in dictionary: ${invalidWords.join(", ")}.`);
+      playSound("error");
       return;
     }
     if (wordCount === 2 && trimmedWords[0] === trimmedWords[1]) {
       setCommitError("Two-word commits must be distinct.");
+      playSound("error");
       return;
     }
 
@@ -356,6 +412,7 @@ export default function Home() {
     for (const letter of Object.keys(usedCounts)) {
       if ((availableCounts[letter] ?? 0) < usedCounts[letter]) {
         setCommitError("Your words use letters you do not have.");
+        playSound("error");
         return;
       }
     }
@@ -363,17 +420,20 @@ export default function Home() {
     for (const letter of Object.keys(keptCounts)) {
       if ((usedCounts[letter] ?? 0) < keptCounts[letter]) {
         setCommitError("You must use all previously kept tiles.");
+        playSound("error");
         return;
       }
     }
 
     if (usedLetters.length !== currentPlayer.keptTiles.length + 1) {
       setCommitError("Use all kept tiles plus exactly one new tile.");
+      playSound("error");
       return;
     }
 
     if ((usedCounts[addTile] ?? 0) === 0) {
       setCommitError("Your commit must include the new tile.");
+      playSound("error");
       return;
     }
 
@@ -383,6 +443,7 @@ export default function Home() {
         return {
           ...player,
           keptTiles: [...player.keptTiles, addTile],
+          lastCommitWords: trimmedWords,
         };
       }
       return player;
@@ -424,6 +485,7 @@ export default function Home() {
 
     resetTurnState();
     setPhase("draw");
+    playSound("commit");
   };
 
   const handleEliminate = (passSource: "drawn" | "collected") => {
@@ -433,7 +495,7 @@ export default function Home() {
     const passTile = passSource === "drawn" ? drawnTile : collectedTile;
     const nextPlayers = players.map((player, index) =>
       index === currentPlayerIndex
-        ? { ...player, eliminatedRound: round }
+        ? { ...player, eliminatedRound: round, lastCommitWords: [] }
         : player,
     );
 
@@ -473,6 +535,7 @@ export default function Home() {
 
     resetTurnState();
     setPhase("draw");
+    playSound("eliminate");
   };
 
   return (
@@ -521,7 +584,12 @@ export default function Home() {
           </div>
         </header>
 
-        <section className="rounded-3xl border border-[#5a3d20]/40 bg-[linear-gradient(160deg,_#cfa874,_#b08152)] p-8 shadow-[inset_0_2px_10px_rgba(0,0,0,0.25),_0_30px_60px_rgba(45,25,10,0.25)]">
+        <motion.section
+          initial={{ opacity: 0, y: 24 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.6, ease: "easeOut" }}
+          className="rounded-3xl border border-[#5a3d20]/40 bg-[linear-gradient(160deg,_#cfa874,_#b08152)] p-8 shadow-[inset_0_2px_10px_rgba(0,0,0,0.25),_0_30px_60px_rgba(45,25,10,0.25)]"
+        >
           <div className="flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
             <div>
               <h2 className="font-display text-2xl text-[#fdf5e6]">
@@ -539,6 +607,24 @@ export default function Home() {
               <div className="rounded-full border border-[#5a3d20]/40 bg-[#f7e3b4] px-5 py-3 text-xs uppercase tracking-[0.2em] text-[#3b2a12] shadow-[0_2px_0_#b08a55]">
                 {dictionaryStatus}
               </div>
+              <motion.button
+                type="button"
+                whileHover={{ scale: 1.02 }}
+                whileTap={{ scale: 0.97 }}
+                aria-pressed={soundEnabled}
+                onClick={() => {
+                  setSoundEnabled((prev) => {
+                    const next = !prev;
+                    if (next) {
+                      setTimeout(() => soundsRef.current?.toggle?.play(), 10);
+                    }
+                    return next;
+                  });
+                }}
+                className="rounded-full border border-[#5a3d20]/40 bg-[#f7e3b4] px-5 py-3 text-xs uppercase tracking-[0.2em] text-[#3b2a12] shadow-[0_2px_0_#b08a55]"
+              >
+                Sound {soundEnabled ? "On" : "Off"}
+              </motion.button>
             </div>
           </div>
 
@@ -568,22 +654,26 @@ export default function Home() {
                       }
                       className="w-20 rounded-xl border border-[#5a3d20]/40 bg-white px-3 py-2 text-sm text-[#2b1c0f]"
                     />
-                    <button
+                    <motion.button
                       type="button"
                       onClick={startGame}
+                      whileHover={{ scale: 1.02 }}
+                      whileTap={{ scale: 0.97 }}
                       className="rounded-full bg-[#2b1c0f] px-5 py-2 text-sm font-semibold text-[#f7e3b4] shadow-[0_2px_0_#5a3d20]"
                     >
                       Start game
-                    </button>
+                    </motion.button>
                   </div>
                 ) : (
-                  <button
+                  <motion.button
                     type="button"
                     onClick={startGame}
+                    whileHover={{ scale: 1.02 }}
+                    whileTap={{ scale: 0.97 }}
                     className="rounded-full border border-[#5a3d20]/40 bg-[#f7e3b4] px-4 py-2 text-xs font-semibold uppercase tracking-[0.2em] text-[#3b2a12] shadow-[0_2px_0_#b08a55]"
                   >
                     Reset game
-                  </button>
+                  </motion.button>
                 )}
               </div>
 
@@ -618,9 +708,11 @@ export default function Home() {
                         </div>
                         <div className="mt-3 flex flex-col gap-2">
                           <div className="flex flex-wrap gap-2 text-xs uppercase tracking-[0.2em] text-[#3b2a12]">
-                            <button
+                            <motion.button
                               type="button"
                               onClick={() => setDrawType("vowel")}
+                              whileHover={{ scale: 1.02 }}
+                              whileTap={{ scale: 0.96 }}
                               className={`rounded-full border px-3 py-1 ${
                                 drawType === "vowel"
                                   ? "border-[#d2682e] bg-[#fff4e6] text-[#7b3b1a]"
@@ -629,10 +721,12 @@ export default function Home() {
                               disabled={phase !== "draw"}
                             >
                               Vowel
-                            </button>
-                            <button
+                            </motion.button>
+                            <motion.button
                               type="button"
                               onClick={() => setDrawType("consonant")}
+                              whileHover={{ scale: 1.02 }}
+                              whileTap={{ scale: 0.96 }}
                               className={`rounded-full border px-3 py-1 ${
                                 drawType === "consonant"
                                   ? "border-[#d2682e] bg-[#fff4e6] text-[#7b3b1a]"
@@ -641,16 +735,18 @@ export default function Home() {
                               disabled={phase !== "draw"}
                             >
                               Consonant
-                            </button>
+                            </motion.button>
                           </div>
-                          <button
+                          <motion.button
                             type="button"
                             onClick={handleDraw}
                             disabled={phase !== "draw"}
+                            whileHover={{ scale: phase === "draw" ? 1.02 : 1 }}
+                            whileTap={{ scale: phase === "draw" ? 0.97 : 1 }}
                             className="rounded-xl bg-[#2b1c0f] px-3 py-2 text-xs font-semibold uppercase tracking-[0.2em] text-[#f7e3b4] shadow-[0_2px_0_#5a3d20] disabled:bg-black/20"
                           >
                             Draw tile
-                          </button>
+                          </motion.button>
                           <div className="text-sm text-[#3b2a12]">
                             <div className="mt-2">
                               {drawnTile ? renderTiles([drawnTile], "sm") : "--"}
@@ -665,27 +761,23 @@ export default function Home() {
                         <div className="mt-2 text-sm font-semibold text-[#2b1c0f]">
                           Collect
                         </div>
-                        <div className="mt-3 flex flex-col gap-2">
-                          <button
-                            type="button"
-                            onClick={handleCollect}
-                            disabled={phase !== "collect"}
-                            className="rounded-xl border border-[#5a3d20]/30 bg-white px-3 py-2 text-xs font-semibold uppercase tracking-[0.2em] text-[#3b2a12] disabled:text-black/30"
-                          >
-                            Collect tile
-                          </button>
-                          <div className="text-sm text-[#3b2a12]">
-                            <div className="mt-2">
-                              {incomingRevealed ? (
-                                collectedTile ? (
-                                  renderTiles([collectedTile], "sm")
-                                ) : (
-                                  "None"
-                                )
+                        <div className="mt-3 text-sm text-[#3b2a12]">
+                          <div className="text-xs uppercase tracking-[0.2em] text-[#7b3b1a]">
+                            Passed tile
+                          </div>
+                          <div className="mt-2">
+                            {incomingRevealed ? (
+                              collectedTile ? (
+                                renderTiles([collectedTile], "sm")
                               ) : (
-                                "Hidden"
-                              )}
-                            </div>
+                                "None"
+                              )
+                            ) : (
+                              "Hidden"
+                            )}
+                          </div>
+                          <div className="mt-2 text-xs uppercase tracking-[0.2em] text-[#7b3b1a]">
+                            Auto-collected
                           </div>
                         </div>
                       </div>
@@ -740,9 +832,11 @@ export default function Home() {
                             Words to commit
                           </div>
                           <div className="mt-2 flex flex-wrap items-center gap-2 text-xs uppercase tracking-[0.2em] text-[#3b2a12]">
-                            <button
+                            <motion.button
                               type="button"
                               onClick={() => setWordCount(1)}
+                              whileHover={{ scale: 1.02 }}
+                              whileTap={{ scale: 0.96 }}
                               className={`rounded-full border px-3 py-1 ${
                                 wordCount === 1
                                   ? "border-[#2b1c0f] bg-[#2b1c0f] text-[#f7e3b4]"
@@ -750,10 +844,12 @@ export default function Home() {
                               }`}
                             >
                               One
-                            </button>
-                            <button
+                            </motion.button>
+                            <motion.button
                               type="button"
                               onClick={() => setWordCount(2)}
+                              whileHover={{ scale: 1.02 }}
+                              whileTap={{ scale: 0.96 }}
                               className={`rounded-full border px-3 py-1 ${
                                 wordCount === 2
                                   ? "border-[#2b1c0f] bg-[#2b1c0f] text-[#f7e3b4]"
@@ -761,7 +857,7 @@ export default function Home() {
                               }`}
                             >
                               Two
-                            </button>
+                            </motion.button>
                           </div>
                           <div className="mt-3 grid gap-2">
                             <input
@@ -787,34 +883,51 @@ export default function Home() {
                           </div>
                         </div>
                       </div>
-                      {commitError && (
-                        <div className="rounded-xl border border-[#b45a2a]/40 bg-[#ffe7c8] px-4 py-2 text-sm text-[#7b3b1a]">
-                          {commitError}
-                        </div>
-                      )}
+                      <AnimatePresence mode="popLayout">
+                        {commitError && (
+                          <motion.div
+                            initial={{ opacity: 0, y: 6 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            exit={{ opacity: 0, y: -6 }}
+                            className="rounded-xl border border-[#b45a2a]/40 bg-[#ffe7c8] px-4 py-2 text-sm text-[#7b3b1a]"
+                          >
+                            {commitError}
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
                       <div className="flex flex-wrap gap-3">
-                        <button
+                        <motion.button
                           type="button"
                           onClick={handleCommit}
+                          whileHover={{ scale: 1.02 }}
+                          whileTap={{ scale: 0.97 }}
                           className="rounded-full bg-[#7b3b1a] px-5 py-2 text-xs font-semibold uppercase tracking-[0.2em] text-[#fff2d6] shadow-[0_2px_0_#5a3d20]"
                         >
                           Commit words
-                        </button>
-                        <button
+                        </motion.button>
+                        <motion.button
                           type="button"
                           onClick={() => handleEliminate("drawn")}
+                          whileHover={{ scale: 1.02 }}
+                          whileTap={{ scale: 0.97 }}
                           className="rounded-full border border-[#5a3d20]/30 bg-white px-4 py-2 text-xs font-semibold uppercase tracking-[0.2em] text-[#3b2a12]"
                         >
                           Eliminate and pass drawn
-                        </button>
-                        <button
+                        </motion.button>
+                        <motion.button
                           type="button"
                           onClick={() => handleEliminate("collected")}
                           disabled={!collectedTile}
+                          whileHover={{
+                            scale: collectedTile ? 1.02 : 1,
+                          }}
+                          whileTap={{
+                            scale: collectedTile ? 0.97 : 1,
+                          }}
                           className="rounded-full border border-[#5a3d20]/30 bg-white px-4 py-2 text-xs font-semibold uppercase tracking-[0.2em] text-[#3b2a12] disabled:text-black/40"
                         >
                           Eliminate and pass collected
-                        </button>
+                        </motion.button>
                       </div>
                     </div>
                   )}
@@ -861,6 +974,12 @@ export default function Home() {
                           ? "None"
                           : renderTiles(player.keptTiles, "sm")}
                       </div>
+                      <div className="mt-3 text-xs text-[#f7e3b4]">
+                        Words:{" "}
+                        {player.lastCommitWords.length > 0
+                          ? player.lastCommitWords.join(" / ")
+                          : "None yet"}
+                      </div>
                       <div className="mt-2 text-xs text-[#f7e3b4]">
                         Incoming tile:{" "}
                         {player.incomingTile ? "Hidden" : "None"}
@@ -876,7 +995,7 @@ export default function Home() {
               )}
             </div>
           </div>
-        </section>
+        </motion.section>
 
         <section className="grid gap-8 lg:grid-cols-[1.1fr_0.9fr]">
           <div className="rounded-3xl border border-black/10 bg-white/80 p-8 shadow-md backdrop-blur">
