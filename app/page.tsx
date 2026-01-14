@@ -169,7 +169,7 @@ const getNextActiveIndex = (players: Player[], startIndex: number) => {
 
 export default function Home() {
   const [phase, setPhase] = useState<Phase>("setup");
-  const [playerCount, setPlayerCount] = useState(4);
+  const [playerCount, setPlayerCount] = useState(2);
   const [players, setPlayers] = useState<Player[]>([]);
   const [round, setRound] = useState(1);
   const [roundStartIndex, setRoundStartIndex] = useState(0);
@@ -187,6 +187,7 @@ export default function Home() {
   const [dictionaryError, setDictionaryError] = useState<string | null>(null);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const soundsRef = useRef<Record<SoundName, Howl> | null>(null);
+  const [stateLoaded, setStateLoaded] = useState(false);
 
   const steps = STEPS;
   const commitments = COMMITMENTS;
@@ -372,6 +373,95 @@ export default function Home() {
       soundsRef.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    const saved = localStorage.getItem("wagering-yetis-state");
+    if (!saved) {
+      setStateLoaded(true);
+      return;
+    }
+    try {
+      const parsed = JSON.parse(saved) as {
+        version: number;
+        playerCount: number;
+        players: Player[];
+        round: number;
+        roundStartIndex: number;
+        currentPlayerIndex: number;
+        bag: Record<string, number>;
+        drawType: TileType;
+        drawnTile: string | null;
+        collectedTile: string | null;
+        words: string[];
+        winnerText: string | null;
+        incomingRevealed: boolean;
+        phase: Phase;
+        soundEnabled: boolean;
+      };
+      if (parsed.version !== 1) {
+        setStateLoaded(true);
+        return;
+      }
+      setPlayerCount(parsed.playerCount);
+      setPlayers(parsed.players);
+      setRound(parsed.round);
+      setRoundStartIndex(parsed.roundStartIndex);
+      setCurrentPlayerIndex(parsed.currentPlayerIndex);
+      setBag(parsed.bag);
+      setDrawType(parsed.drawType);
+      setDrawnTile(parsed.drawnTile);
+      setCollectedTile(parsed.collectedTile);
+      setWords(parsed.words);
+      setWinnerText(parsed.winnerText);
+      setIncomingRevealed(parsed.incomingRevealed);
+      setPhase(parsed.phase);
+      setSoundEnabled(parsed.soundEnabled);
+    } catch {
+      // Ignore corrupted save data.
+    } finally {
+      setStateLoaded(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!stateLoaded) {
+      return;
+    }
+    const payload = {
+      version: 1,
+      playerCount,
+      players,
+      round,
+      roundStartIndex,
+      currentPlayerIndex,
+      bag,
+      drawType,
+      drawnTile,
+      collectedTile,
+      words,
+      winnerText,
+      incomingRevealed,
+      phase,
+      soundEnabled,
+    };
+    localStorage.setItem("wagering-yetis-state", JSON.stringify(payload));
+  }, [
+    stateLoaded,
+    playerCount,
+    players,
+    round,
+    roundStartIndex,
+    currentPlayerIndex,
+    bag,
+    drawType,
+    drawnTile,
+    collectedTile,
+    words,
+    winnerText,
+    incomingRevealed,
+    phase,
+    soundEnabled,
+  ]);
 
   useEffect(() => {
     if (!currentPlayer) {
@@ -717,15 +807,40 @@ export default function Home() {
                     </motion.button>
                   </div>
                 ) : (
-                  <motion.button
-                    type="button"
-                    onClick={startGame}
-                    whileHover={{ scale: 1.02 }}
-                    whileTap={{ scale: 0.97 }}
-                    className="rounded-full border border-[#5a3d20]/40 bg-[#f7e3b4] px-4 py-2 text-xs font-semibold uppercase tracking-[0.2em] text-[#3b2a12] shadow-[0_2px_0_#b08a55]"
-                  >
-                    Reset game
-                  </motion.button>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <motion.button
+                      type="button"
+                      onClick={startGame}
+                      whileHover={{ scale: 1.02 }}
+                      whileTap={{ scale: 0.97 }}
+                      className="rounded-full border border-[#5a3d20]/40 bg-[#f7e3b4] px-4 py-2 text-xs font-semibold uppercase tracking-[0.2em] text-[#3b2a12] shadow-[0_2px_0_#b08a55]"
+                    >
+                      Reset game
+                    </motion.button>
+                    <motion.button
+                      type="button"
+                      onClick={() => {
+                        localStorage.removeItem("wagering-yetis-state");
+                        setPlayers([]);
+                        setRound(1);
+                        setRoundStartIndex(0);
+                        setCurrentPlayerIndex(0);
+                        setBag(createBag());
+                        setDrawType("vowel");
+                        setDrawnTile(null);
+                        setCollectedTile(null);
+                        setWords(["", ""]);
+                        setWinnerText(null);
+                        setIncomingRevealed(false);
+                        setPhase("setup");
+                      }}
+                      whileHover={{ scale: 1.02 }}
+                      whileTap={{ scale: 0.97 }}
+                      className="rounded-full border border-[#7b3b1a]/40 bg-white px-4 py-2 text-xs font-semibold uppercase tracking-[0.2em] text-[#7b3b1a]"
+                    >
+                      End game
+                    </motion.button>
+                  </div>
                 )}
               </div>
 
