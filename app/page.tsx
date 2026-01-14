@@ -2,20 +2,45 @@
 
 import { AnimatePresence, motion } from "framer-motion";
 import { Howl } from "howler";
+import { io, Socket } from "socket.io-client";
 import { useEffect, useRef, useState } from "react";
 
 type TileType = "vowel" | "consonant";
 
-type Player = {
-  id: number;
+type PublicPlayer = {
+  id: string;
   name: string;
-  keptTiles: string[];
-  incomingTile: string | null;
   eliminatedRound: number | null;
   lastCommitWords: string[];
+  keptCount: number;
+  incomingCount: number;
+  committedThisRound: boolean;
 };
 
-type Phase = "setup" | "draw" | "collect" | "commit" | "complete";
+type RoomPublic = {
+  code: string;
+  hostId: string;
+  players: PublicPlayer[];
+  round: number;
+  phase: "setup" | "draw" | "commit" | "complete";
+  winnerText: string | null;
+};
+
+type ClientState = {
+  room: RoomPublic;
+  you: {
+    id: string;
+    name: string;
+    keptTiles: string[];
+    hasIncoming: boolean;
+    lastCommitWords: string[];
+    eliminatedRound: number | null;
+    drawnTile: string | null;
+    collectedTile: string | null;
+    committedThisRound: boolean;
+  };
+};
+
 type SoundName =
   | "start"
   | "draw"
@@ -81,7 +106,6 @@ const COMMITMENTS = [
   "Scrabble dictionary rules apply for all multi-tile words.",
 ];
 
-const VOWELS = new Set(["A", "E", "I", "O", "U"]);
 const SOUND_FILES: Record<SoundName, string> = {
   start: "/sfx/start.wav",
   draw: "/sfx/draw.wav",
@@ -92,12 +116,6 @@ const SOUND_FILES: Record<SoundName, string> = {
   toggle: "/sfx/collect.wav",
 };
 
-const createBag = () =>
-  TILE_DISTRIBUTION.reduce<Record<string, number>>((acc, tile) => {
-    acc[tile.letter] = tile.count;
-    return acc;
-  }, {});
-
 const countLetters = (letters: string[]) =>
   letters.reduce<Record<string, number>>((acc, letter) => {
     acc[letter] = (acc[letter] ?? 0) + 1;
@@ -107,93 +125,51 @@ const countLetters = (letters: string[]) =>
 const normalizeWord = (word: string) =>
   word.toUpperCase().replace(/[^A-Z]/g, "");
 
-const drawRandomTile = (
-  bag: Record<string, number>,
-  type: TileType,
-) => {
-  const pool = TILE_DISTRIBUTION.filter((tile) => tile.type === type)
-    .map((tile) => ({
-      letter: tile.letter,
-      count: bag[tile.letter] ?? 0,
-    }))
-    .filter((tile) => tile.count > 0);
 
-  const total = pool.reduce((sum, tile) => sum + tile.count, 0);
-  if (total === 0) {
-    return null;
-  }
-
-  let roll = Math.floor(Math.random() * total) + 1;
-  for (const tile of pool) {
-    roll -= tile.count;
-    if (roll <= 0) {
-      return tile.letter;
-    }
-  }
-
-  return null;
-};
-
-const drawFromAny = (bag: Record<string, number>) => {
-  const pool = TILE_DISTRIBUTION.map((tile) => ({
-    letter: tile.letter,
-    count: bag[tile.letter] ?? 0,
-  })).filter((tile) => tile.count > 0);
-
-  const total = pool.reduce((sum, tile) => sum + tile.count, 0);
-  if (total === 0) {
-    return null;
-  }
-
-  let roll = Math.floor(Math.random() * total) + 1;
-  for (const tile of pool) {
-    roll -= tile.count;
-    if (roll <= 0) {
-      return tile.letter;
-    }
-  }
-
-  return null;
-};
-
-const getNextActiveIndex = (players: Player[], startIndex: number) => {
-  const total = players.length;
-  for (let offset = 1; offset <= total; offset += 1) {
-    const index = (startIndex + offset) % total;
-    if (!players[index].eliminatedRound) {
-      return index;
-    }
-  }
-  return -1;
-};
 
 export default function Home() {
-  const [phase, setPhase] = useState<Phase>("setup");
-  const [playerCount, setPlayerCount] = useState(2);
-  const [players, setPlayers] = useState<Player[]>([]);
-  const [round, setRound] = useState(1);
-  const [roundStartIndex, setRoundStartIndex] = useState(0);
-  const [currentPlayerIndex, setCurrentPlayerIndex] = useState(0);
-  const [bag, setBag] = useState<Record<string, number>>(() => createBag());
-  const [drawType, setDrawType] = useState<TileType>("vowel");
-  const [drawnTile, setDrawnTile] = useState<string | null>(null);
-  const [collectedTile, setCollectedTile] = useState<string | null>(null);
+  const [socket, setSocket] = useState<Socket | null>(null);
+  const [clientState, setClientState] = useState<ClientState | null>(null);
+  const [connected, setConnected] = useState(false);
+  const [nameInput, setNameInput] = useState("");
+  const [roomCodeInput, setRoomCodeInput] = useState("");
   const [words, setWords] = useState<string[]>(["", ""]);
   const [commitError, setCommitError] = useState<string | null>(null);
-  const [winnerText, setWinnerText] = useState<string | null>(null);
-  const [incomingRevealed, setIncomingRevealed] = useState(false);
-  const [dictionary, setDictionary] = useState<Set<string> | null>(null);
-  const [dictionaryLoading, setDictionaryLoading] = useState(false);
-  const [dictionaryError, setDictionaryError] = useState<string | null>(null);
   const [soundEnabled, setSoundEnabled] = useState(true);
+  const [lastKnownWords, setLastKnownWords] = useState<
+    Record<string, string[]>
+  >({});
   const soundsRef = useRef<Record<SoundName, Howl> | null>(null);
-  const [stateLoaded, setStateLoaded] = useState(false);
 
   const steps = STEPS;
   const commitments = COMMITMENTS;
   const tiles = TILE_DISTRIBUTION;
 
-  const currentPlayer = players[currentPlayerIndex];
+  const room = clientState?.room ?? null;
+  const you = clientState?.you ?? null;
+  const hostId = room?.hostId ?? room?.players[0]?.id ?? null;
+  const isHost = Boolean(you && hostId && hostId === you.id);
+  const hasMinPlayers = Boolean(room && room.players.length >= 2);
+  const phase = room?.phase ?? "setup";
+  const winnerText = room?.winnerText ?? null;
+  const isWinner =
+    Boolean(winnerText && you?.name) &&
+    winnerText?.startsWith(`${you?.name} wins`);
+  const confettiPieces = Array.from({ length: 24 }, (_, index) => ({
+    id: index,
+    left: `${(index * 37) % 100}%`,
+    delay: `${(index % 6) * 0.2}s`,
+    duration: `${3 + (index % 6) * 0.35}s`,
+    color: ["#f2a04a", "#f7e3b4", "#c44536", "#2a3f5f", "#f0c36f"][
+      index % 5
+    ],
+  }));
+  const isActive = Boolean(you && !you.eliminatedRound);
+  const hasDrawn = Boolean(you?.drawnTile);
+  const canDraw = Boolean(isActive && phase === "draw" && !hasDrawn);
+  const canCommit = Boolean(
+    isActive && phase === "draw" && hasDrawn && !you?.committedThisRound,
+  );
 
   const renderTiles = (letters: string[], size: "sm" | "md" = "md") => (
     <motion.div layout className="flex flex-wrap gap-2">
@@ -285,28 +261,26 @@ export default function Home() {
     return "none";
   };
 
-  const autoAddChoice = currentPlayer
-    ? getAutoAddChoice(words, currentPlayer.keptTiles, drawnTile, collectedTile)
+  const autoAddChoice = you
+    ? getAutoAddChoice(
+        words,
+        you.keptTiles,
+        you.drawnTile,
+        you.collectedTile,
+      )
     : "none";
   const autoAddTile =
     autoAddChoice === "drawn"
-      ? drawnTile
+      ? you?.drawnTile ?? null
       : autoAddChoice === "collected"
-        ? collectedTile
+        ? you?.collectedTile ?? null
         : null;
   const autoPassTile =
     autoAddChoice === "drawn"
-      ? collectedTile
+      ? you?.collectedTile ?? null
       : autoAddChoice === "collected"
-        ? drawnTile
+        ? you?.drawnTile ?? null
         : null;
-
-  const resetTurnState = () => {
-    setDrawnTile(null);
-    setCollectedTile(null);
-    setCommitError(null);
-    setIncomingRevealed(false);
-  };
 
   const playSound = (name: SoundName) => {
     if (!soundEnabled) {
@@ -317,41 +291,42 @@ export default function Home() {
   };
 
   useEffect(() => {
-    let active = true;
-    setDictionaryLoading(true);
-    fetch("/scrabble.txt")
-      .then((response) => {
-        if (!response.ok) {
-          throw new Error("Failed to load dictionary.");
-        }
-        return response.text();
-      })
-      .then((text) => {
-        if (!active) {
-          return;
-        }
-        const words = text
-          .split(/\r?\n/)
-          .map((word) => word.trim().toUpperCase())
-          .filter(Boolean);
-        setDictionary(new Set(words));
-        setDictionaryError(null);
-      })
-      .catch(() => {
-        if (!active) {
-          return;
-        }
-        setDictionaryError("Dictionary unavailable.");
-        setDictionary(null);
-      })
-      .finally(() => {
-        if (!active) {
-          return;
-        }
-        setDictionaryLoading(false);
+    const nextSocket = io();
+    setSocket(nextSocket);
+
+    nextSocket.on("connect", () => {
+      setConnected(true);
+    });
+
+    nextSocket.on("disconnect", () => {
+      setConnected(false);
+    });
+
+    nextSocket.on("state:update", (state: ClientState) => {
+      setClientState(state);
+      setCommitError(null);
+      setLastKnownWords((prev) => {
+        const next = { ...prev };
+        state.room.players.forEach((player) => {
+          if (player.lastCommitWords.length > 0) {
+            next[player.id] = player.lastCommitWords;
+          }
+        });
+        return next;
       });
+    });
+
+    nextSocket.on("room:created", ({ code }: { code: string }) => {
+      setRoomCodeInput(code);
+    });
+
+    nextSocket.on("room:error", ({ message }: { message: string }) => {
+      setCommitError(message);
+      playSound("error");
+    });
+
     return () => {
-      active = false;
+      nextSocket.disconnect();
     };
   }, []);
 
@@ -375,354 +350,105 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
-    const saved = localStorage.getItem("wagering-yetis-state");
-    if (!saved) {
-      setStateLoaded(true);
+    if (!you) {
       return;
     }
-    try {
-      const parsed = JSON.parse(saved) as {
-        version: number;
-        playerCount: number;
-        players: Player[];
-        round: number;
-        roundStartIndex: number;
-        currentPlayerIndex: number;
-        bag: Record<string, number>;
-        drawType: TileType;
-        drawnTile: string | null;
-        collectedTile: string | null;
-        words: string[];
-        winnerText: string | null;
-        incomingRevealed: boolean;
-        phase: Phase;
-        soundEnabled: boolean;
-      };
-      if (parsed.version !== 1) {
-        setStateLoaded(true);
-        return;
-      }
-      setPlayerCount(parsed.playerCount);
-      setPlayers(parsed.players);
-      setRound(parsed.round);
-      setRoundStartIndex(parsed.roundStartIndex);
-      setCurrentPlayerIndex(parsed.currentPlayerIndex);
-      setBag(parsed.bag);
-      setDrawType(parsed.drawType);
-      setDrawnTile(parsed.drawnTile);
-      setCollectedTile(parsed.collectedTile);
-      setWords(parsed.words);
-      setWinnerText(parsed.winnerText);
-      setIncomingRevealed(parsed.incomingRevealed);
-      setPhase(parsed.phase);
-      setSoundEnabled(parsed.soundEnabled);
-    } catch {
-      // Ignore corrupted save data.
-    } finally {
-      setStateLoaded(true);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!stateLoaded) {
+    if (you.lastCommitWords.length === 0) {
       return;
     }
-    const payload = {
-      version: 1,
-      playerCount,
-      players,
-      round,
-      roundStartIndex,
-      currentPlayerIndex,
-      bag,
-      drawType,
-      drawnTile,
-      collectedTile,
-      words,
-      winnerText,
-      incomingRevealed,
-      phase,
-      soundEnabled,
-    };
-    localStorage.setItem("wagering-yetis-state", JSON.stringify(payload));
-  }, [
-    stateLoaded,
-    playerCount,
-    players,
-    round,
-    roundStartIndex,
-    currentPlayerIndex,
-    bag,
-    drawType,
-    drawnTile,
-    collectedTile,
-    words,
-    winnerText,
-    incomingRevealed,
-    phase,
-    soundEnabled,
-  ]);
-
-  useEffect(() => {
-    if (!currentPlayer) {
-      return;
-    }
-    if (currentPlayer.lastCommitWords.length === 0) {
-      return;
-    }
-    const [first = "", second = ""] = currentPlayer.lastCommitWords;
+    const [first = "", second = ""] = you.lastCommitWords;
     setWords([first, second]);
-  }, [currentPlayer]);
+  }, [you]);
 
-  const startGame = () => {
-    let nextBag = createBag();
-    const roster = Array.from({ length: playerCount }, (_, index) => {
-      const tile = drawFromAny(nextBag);
-      if (tile) {
-        nextBag = {
-          ...nextBag,
-          [tile]: (nextBag[tile] ?? 0) - 1,
-        };
-      }
-      const incoming = drawFromAny(nextBag);
-      if (incoming) {
-        nextBag = {
-          ...nextBag,
-          [incoming]: (nextBag[incoming] ?? 0) - 1,
-        };
-      }
-      return {
-        id: index,
-        name: `Player ${index + 1}`,
-        keptTiles: tile ? [tile] : [],
-        incomingTile: incoming,
-        eliminatedRound: null,
-        lastCommitWords: [],
-      };
+  useEffect(() => {
+    if (you && nameInput.trim().length === 0) {
+      setNameInput(you.name);
+    }
+  }, [you, nameInput]);
+
+  useEffect(() => {
+    if (room?.phase === "setup") {
+      setWords(["", ""]);
+      setCommitError(null);
+    }
+  }, [room?.phase]);
+
+  const handleCreateRoom = () => {
+    if (!socket) {
+      return;
+    }
+    const normalized = roomCodeInput.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+    if (normalized.length > 0 && normalized.length < 4) {
+      setCommitError("Room code must be at least 4 characters.");
+      return;
+    }
+    socket.emit("room:create", {
+      name: nameInput,
+      code: normalized.length > 0 ? normalized : undefined,
     });
-    setPlayers(roster);
-    setRound(1);
-    setRoundStartIndex(0);
-    setCurrentPlayerIndex(0);
-    setBag(nextBag);
-    setPhase("draw");
-    setWinnerText(null);
-    setWords(["", ""]);
-    resetTurnState();
+  };
+
+  const handleJoinRoom = () => {
+    if (!socket) {
+      return;
+    }
+    const normalized = roomCodeInput.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+    if (normalized.length < 4) {
+      setCommitError("Room code must be at least 4 characters.");
+      return;
+    }
+    socket.emit("room:join", { code: normalized, name: nameInput });
+  };
+
+  const handleRename = () => {
+    if (!socket) {
+      return;
+    }
+    socket.emit("room:rename", { name: nameInput });
+  };
+
+  const handleStartGame = () => {
+    if (!socket) {
+      return;
+    }
+    socket.emit("game:start");
     playSound("start");
   };
 
-  const handleDraw = () => {
-    if (drawnTile) {
+  const handleDrawWithType = (type: TileType) => {
+    if (!socket) {
       return;
     }
-    const nextTile = drawRandomTile(bag, drawType);
-    if (!nextTile) {
-      setCommitError("No tiles left in that pool.");
-      playSound("error");
-      return;
-    }
-    setBag((prev) => ({
-      ...prev,
-      [nextTile]: (prev[nextTile] ?? 0) - 1,
-    }));
-    setDrawnTile(nextTile);
-    setCommitError(null);
-    if (currentPlayer) {
-      setCollectedTile(currentPlayer.incomingTile);
-      setPlayers((prev) =>
-        prev.map((player, index) =>
-          index === currentPlayerIndex
-            ? { ...player, incomingTile: null }
-            : player,
-        ),
-      );
-      setIncomingRevealed(true);
-      playSound("collect");
-    }
-    setPhase("commit");
+    socket.emit("game:draw", { type });
     playSound("draw");
   };
 
   const handleCommit = () => {
-    if (!currentPlayer || !drawnTile) {
+    if (!socket) {
       return;
     }
-    if (!dictionary) {
-      setCommitError(
-        dictionaryLoading
-          ? "Dictionary is still loading."
-          : dictionaryError ?? "Dictionary unavailable.",
-      );
-      playSound("error");
+    if (!canCommit) {
       return;
     }
-    const autoChoice = getAutoAddChoice(
-      words,
-      currentPlayer.keptTiles,
-      drawnTile,
-      collectedTile,
-    );
-    if (autoChoice === "both") {
-      setCommitError(
-        "You must use either the drawn tile or the passed tile but not both.",
-      );
-      playSound("error");
-      return;
-    }
-    const addTile =
-      autoChoice === "drawn"
-        ? drawnTile
-        : autoChoice === "collected"
-          ? collectedTile
-          : null;
-    if (!addTile) {
-      setCommitError("Your commit must include the new tile.");
-      playSound("error");
-      return;
-    }
-
-    const trimmedWords = words
-      .map(normalizeWord)
-      .filter((word) => word.length > 0);
-    if (trimmedWords.length === 0) {
-      setCommitError("Enter at least one word.");
-      playSound("error");
-      return;
-    }
-    const invalidWords = trimmedWords.filter(
-      (word) => word.length > 1 && !dictionary.has(word),
-    );
-    if (invalidWords.length > 0) {
-      setCommitError(`Not in dictionary: ${invalidWords.join(", ")}.`);
-      playSound("error");
-      return;
-    }
-
-    const usedLetters = trimmedWords.join("").split("");
-    const usedCounts = countLetters(usedLetters);
-    const keptCounts = countLetters(currentPlayer.keptTiles);
-    const availableCounts = countLetters([...currentPlayer.keptTiles, addTile]);
-    for (const letter of Object.keys(usedCounts)) {
-      if ((availableCounts[letter] ?? 0) < usedCounts[letter]) {
-        setCommitError("Your words use letters you do not have.");
-        playSound("error");
-        return;
-      }
-    }
-
-    for (const letter of Object.keys(keptCounts)) {
-      if ((usedCounts[letter] ?? 0) < keptCounts[letter]) {
-        setCommitError("You must use all previously kept tiles.");
-        playSound("error");
-        return;
-      }
-    }
-
-    if (usedLetters.length !== currentPlayer.keptTiles.length + 1) {
-      setCommitError("Use all kept tiles plus exactly one new tile.");
-      playSound("error");
-      return;
-    }
-
-    if ((usedCounts[addTile] ?? 0) === 0) {
-      setCommitError("Your commit must include the new tile.");
-      playSound("error");
-      return;
-    }
-
-    const passedTile = autoChoice === "drawn" ? collectedTile : drawnTile;
-    const nextPlayers = players.map((player, index) => {
-      if (index === currentPlayerIndex) {
-        return {
-          ...player,
-          keptTiles: [...player.keptTiles, addTile],
-          lastCommitWords: trimmedWords,
-        };
-      }
-      return player;
-    });
-
-    const nextIndex = getNextActiveIndex(nextPlayers, currentPlayerIndex);
-    if (nextIndex !== -1 && passedTile) {
-      nextPlayers[nextIndex] = {
-        ...nextPlayers[nextIndex],
-        incomingTile: passedTile,
-      };
-    }
-
-    const activeCount = nextPlayers.filter(
-      (player) => !player.eliminatedRound,
-    ).length;
-
-    if (activeCount <= 1) {
-      const winner =
-        activeCount === 1
-          ? nextPlayers.find((player) => !player.eliminatedRound)?.name
-          : "Shared win";
-      setPlayers(nextPlayers);
-      setWinnerText(
-        winner ? `${winner} wins the game.` : "Shared win this round.",
-      );
-      setPhase("complete");
-      return;
-    }
-
-    setPlayers(nextPlayers);
-    if (nextIndex !== -1) {
-      setCurrentPlayerIndex(nextIndex);
-    }
-
-    if (nextIndex === roundStartIndex) {
-      setRound((prev) => prev + 1);
-    }
-
-    resetTurnState();
-    setPhase("draw");
-    playSound("commit");
+    socket.emit("game:commit", { words });
   };
 
-  const handleEliminate = () => {
-    if (!currentPlayer || !drawnTile) {
+  const handleGiveUp = () => {
+    if (!socket) {
       return;
     }
-    const nextPlayers = players.map((player, index) =>
-      index === currentPlayerIndex
-        ? { ...player, eliminatedRound: round, lastCommitWords: [] }
-        : player,
-    );
-
-    const nextIndex = getNextActiveIndex(nextPlayers, currentPlayerIndex);
-
-    const activeCount = nextPlayers.filter(
-      (player) => !player.eliminatedRound,
-    ).length;
-
-    if (activeCount <= 1) {
-      const winner =
-        activeCount === 1
-          ? nextPlayers.find((player) => !player.eliminatedRound)?.name
-          : "Shared win";
-      setPlayers(nextPlayers);
-      setWinnerText(
-        winner ? `${winner} wins the game.` : "Shared win this round.",
-      );
-      setPhase("complete");
-      return;
-    }
-
-    setPlayers(nextPlayers);
-    if (nextIndex !== -1) {
-      setCurrentPlayerIndex(nextIndex);
-    }
-
-    if (nextIndex === roundStartIndex) {
-      setRound((prev) => prev + 1);
-    }
-
-    resetTurnState();
-    setPhase("draw");
+    socket.emit("game:giveup");
     playSound("eliminate");
+  };
+
+  const handleEndGame = () => {
+    if (!socket) {
+      return;
+    }
+    socket.emit("room:leave");
+    setClientState(null);
+    setRoomCodeInput("");
+    setCommitError(null);
   };
 
   return (
@@ -730,6 +456,31 @@ export default function Home() {
       <div className="pointer-events-none absolute -top-32 left-1/2 h-80 w-80 -translate-x-1/2 rounded-full bg-[#f4a261]/40 blur-[120px]" />
       <div className="pointer-events-none absolute right-0 top-1/3 h-72 w-72 rounded-full bg-[#2a3f5f]/20 blur-[120px]" />
       <div className="pointer-events-none absolute bottom-0 left-0 h-72 w-72 rounded-full bg-[#c44536]/25 blur-[120px]" />
+      {winnerText && isWinner && (
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          className="pointer-events-none fixed inset-0 z-50 overflow-hidden"
+        >
+          {confettiPieces.map((piece) => (
+            <span
+              key={piece.id}
+              className="confetti-piece"
+              style={{
+                left: piece.left,
+                backgroundColor: piece.color,
+                animationDelay: piece.delay,
+                animationDuration: piece.duration,
+              }}
+            />
+          ))}
+          <div className="absolute inset-0 flex items-center justify-center">
+            <div className="rounded-3xl border border-[#f2a04a]/60 bg-[#1b1d2b]/90 px-10 py-6 text-center text-lg font-semibold uppercase tracking-[0.2em] text-[#f7e3b4] shadow-[0_12px_40px_rgba(0,0,0,0.35)]">
+              🎉 You win! 🎉
+            </div>
+          </div>
+        </motion.div>
+      )}
       <main className="relative mx-auto flex w-full max-w-6xl flex-col gap-16 px-6 py-16 sm:px-10 lg:px-16">
         <header className="flex flex-col gap-8">
           <div className="flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
@@ -751,100 +502,139 @@ export default function Home() {
           initial={{ opacity: 0, y: 24 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.6, ease: "easeOut" }}
-          className="rounded-3xl border border-[#5a3d20]/40 bg-[linear-gradient(160deg,_#cfa874,_#b08152)] p-8 shadow-[inset_0_2px_10px_rgba(0,0,0,0.25),_0_30px_60px_rgba(45,25,10,0.25)]"
+          className=""
         >
-          <div className="flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
-            <div>
-              <h2 className="font-display text-2xl text-[#fdf5e6]">
-                Interactive table
-              </h2>
-              <p className="mt-2 max-w-2xl text-base leading-7 text-[#f6e6c8]">
-                This round tracker handles tiles, passing, and letter usage with
-                live Scrabble dictionary validation for multi-letter words.
-              </p>
-            </div>
-            <div className="flex flex-wrap gap-3">
-              <div className="rounded-full border border-[#5a3d20]/40 bg-[#f7e3b4] px-5 py-3 text-xs uppercase tracking-[0.2em] text-[#3b2a12] shadow-[0_2px_0_#b08a55]">
-                Round {round}
-              </div>
-            </div>
-          </div>
-
           <div className="mt-8 grid gap-6 lg:grid-cols-[1.2fr_0.8fr]">
             <div className="rounded-3xl border border-[#5a3d20]/40 bg-[linear-gradient(180deg,_#f7e9c6,_#f0d7a5)] p-6 shadow-[inset_0_2px_8px_rgba(0,0,0,0.15)]">
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
-                  <div className="text-xs uppercase tracking-[0.2em] text-[#3b2a12]">
-                    Current player
-                  </div>
-                  <div className="mt-2 text-xl font-semibold text-[#2b1c0f]">
-                    {currentPlayer?.name ?? "Not started"}
+                  <div className="mt-2 flex flex-wrap items-center gap-3 text-xl font-semibold text-[#2b1c0f]">
+                    <span>
+                      {room && phase !== "setup"
+                        ? `Round ${room.round}`
+                        : "Waiting for room"}
+                    </span>
+                    {!connected && (
+                      <span className="rounded-full border border-[#5a3d20]/40 bg-[#f7e3b4] px-3 py-1 text-[10px] uppercase tracking-[0.2em] text-[#3b2a12] shadow-[0_2px_0_#b08a55]">
+                        Offline
+                      </span>
+                    )}
                   </div>
                 </div>
-                {phase === "setup" ? (
-                  <div className="ml-auto flex w-full items-center justify-end gap-3 sm:w-auto">
-                    <label className="text-xs uppercase tracking-[0.2em] text-[#3b2a12]">
-                      Players
-                    </label>
-                    <input
-                      type="number"
-                      min={2}
-                      max={8}
-                      value={playerCount}
-                      onChange={(event) =>
-                        setPlayerCount(Number(event.target.value))
-                      }
-                      className="w-20 rounded-xl border border-[#5a3d20]/40 bg-white px-3 py-2 text-sm text-[#2b1c0f]"
-                    />
-                    <motion.button
-                      type="button"
-                      onClick={startGame}
-                      whileHover={{ scale: 1.02 }}
-                      whileTap={{ scale: 0.97 }}
-                      className="rounded-full bg-[#2b1c0f] px-5 py-2 text-sm font-semibold text-[#f7e3b4] shadow-[0_2px_0_#5a3d20]"
-                    >
-                      Start game
-                    </motion.button>
-                  </div>
-                ) : (
+                {room && (
                   <div className="flex flex-wrap items-center gap-3">
-                    <motion.button
-                      type="button"
-                      onClick={startGame}
-                      whileHover={{ scale: 1.02 }}
-                      whileTap={{ scale: 0.97 }}
-                      className="rounded-full border border-[#5a3d20]/40 bg-[#f7e3b4] px-4 py-2 text-xs font-semibold uppercase tracking-[0.2em] text-[#3b2a12] shadow-[0_2px_0_#b08a55]"
-                    >
-                      Reset game
-                    </motion.button>
-                    <motion.button
-                      type="button"
-                      onClick={() => {
-                        localStorage.removeItem("wagering-yetis-state");
-                        setPlayers([]);
-                        setRound(1);
-                        setRoundStartIndex(0);
-                        setCurrentPlayerIndex(0);
-                        setBag(createBag());
-                        setDrawType("vowel");
-                        setDrawnTile(null);
-                        setCollectedTile(null);
-                        setWords(["", ""]);
-                        setWinnerText(null);
-                        setIncomingRevealed(false);
-                        setPhase("setup");
-                      }}
-                      whileHover={{ scale: 1.02 }}
-                      whileTap={{ scale: 0.97 }}
-                      className="rounded-full border border-[#7b3b1a]/40 bg-white px-4 py-2 text-xs font-semibold uppercase tracking-[0.2em] text-[#7b3b1a]"
-                    >
-                      End game
-                    </motion.button>
+                    <div className="rounded-full border border-[#5a3d20]/40 bg-[#f7e3b4] px-4 py-2 text-[10px] uppercase tracking-[0.2em] text-[#3b2a12] shadow-[0_2px_0_#b08a55]">
+                      Room {room.code}
+                    </div>
+                    {phase !== "setup" && phase !== "complete" && isActive && (
+                      <motion.button
+                        type="button"
+                        onClick={handleGiveUp}
+                        whileHover={{ scale: 1.02 }}
+                        whileTap={{ scale: 0.97 }}
+                        className="rounded-full border border-[#5a3d20]/30 bg-white px-4 py-2 text-xs font-semibold uppercase tracking-[0.2em] text-[#3b2a12]"
+                      >
+                        Give Up
+                      </motion.button>
+                    )}
+                    {phase !== "setup" && isHost && (
+                      <motion.button
+                        type="button"
+                        onClick={handleEndGame}
+                        whileHover={{ scale: 1.02 }}
+                        whileTap={{ scale: 0.97 }}
+                        className="rounded-full border border-[#7b3b1a]/40 bg-white px-4 py-2 text-xs font-semibold uppercase tracking-[0.2em] text-[#7b3b1a]"
+                      >
+                        End game
+                      </motion.button>
+                    )}
                   </div>
                 )}
               </div>
+              {room && phase === "setup" && (
+                <motion.button
+                  type="button"
+                  onClick={handleStartGame}
+                  disabled={!isHost || !hasMinPlayers}
+                  whileHover={{ scale: 1.02 }}
+                  whileTap={{ scale: 0.97 }}
+                  className="mt-4 w-full rounded-full bg-[#2b1c0f] px-6 py-3 text-sm font-semibold uppercase tracking-[0.2em] text-[#f7e3b4] shadow-[0_2px_0_#5a3d20] disabled:bg-black/20"
+                >
+                  Start game
+                </motion.button>
+              )}
+              {room && phase === "setup" && (
+                <div className="mt-3 text-xs uppercase tracking-[0.2em] text-[#7b3b1a]">
+                  {isHost
+                    ? hasMinPlayers
+                      ? "You are the host. Start when ready."
+                      : "Waiting for at least 2 players."
+                    : "Waiting for host to start."}
+                </div>
+              )}
 
-              {phase !== "setup" && currentPlayer && (
+              {!room && (
+                <div className="mt-6 grid gap-4 rounded-2xl border border-[#5a3d20]/30 bg-[#fdf5e6] p-4">
+                  <div className="text-xs uppercase tracking-[0.2em] text-[#3b2a12]">
+                    Multiplayer lobby
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div>
+                      <div className="text-[10px] uppercase tracking-[0.2em] text-[#7b3b1a]">
+                        Your name
+                      </div>
+                      <input
+                        type="text"
+                        value={nameInput}
+                        onChange={(event) => setNameInput(event.target.value)}
+                        placeholder="Enter your name"
+                        className="mt-2 w-full rounded-lg border border-[#5a3d20]/30 bg-white px-3 py-2 text-sm text-[#2b1c0f] placeholder:text-[#7a5a34]"
+                      />
+                    </div>
+                    <div>
+                      <div className="text-[10px] uppercase tracking-[0.2em] text-[#7b3b1a]">
+                        Room code
+                      </div>
+                      <input
+                        type="text"
+                        value={roomCodeInput}
+                        onChange={(event) =>
+                          setRoomCodeInput(event.target.value.toUpperCase())
+                        }
+                        placeholder="ABCD"
+                        className="mt-2 w-full rounded-lg border border-[#5a3d20]/30 bg-white px-3 py-2 text-sm text-[#2b1c0f] placeholder:text-[#7a5a34]"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-3">
+                    <motion.button
+                      type="button"
+                      onClick={handleCreateRoom}
+                      whileHover={{ scale: 1.02 }}
+                      whileTap={{ scale: 0.97 }}
+                      className="rounded-full bg-[#2b1c0f] px-5 py-2 text-xs font-semibold uppercase tracking-[0.2em] text-[#f7e3b4] shadow-[0_2px_0_#5a3d20]"
+                    >
+                      Create room
+                    </motion.button>
+                    <motion.button
+                      type="button"
+                      onClick={handleJoinRoom}
+                      whileHover={{ scale: 1.02 }}
+                      whileTap={{ scale: 0.97 }}
+                      className="rounded-full border border-[#5a3d20]/40 bg-white px-5 py-2 text-xs font-semibold uppercase tracking-[0.2em] text-[#3b2a12]"
+                    >
+                      Join room
+                    </motion.button>
+                  </div>
+                  {commitError && (
+                    <div className="rounded-xl border border-[#b45a2a]/40 bg-[#ffe7c8] px-4 py-2 text-sm text-[#7b3b1a]">
+                      {commitError}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {room && you && phase !== "setup" && (
                 <div className="mt-6 grid gap-4">
                   <div className="grid gap-4">
                     <div className="rounded-2xl border border-[#5a3d20]/30 bg-[#fdf5e6] p-4">
@@ -853,19 +643,20 @@ export default function Home() {
                       </div>
                       <div className="mt-3 grid gap-3">
                         <div>
+                          <div className="text-[10px] uppercase tracking-[0.2em] text-[#7b3b1a]">
+                            Kept
+                          </div>
                           <div className="mt-2">
-                            {currentPlayer.keptTiles.length === 0 ? (
-                              "None"
-                            ) : currentPlayer.lastCommitWords.length > 0 ? (
+                            {you.keptTiles.length === 0 ? (
+                              <span className="text-[#3b2a12]">None</span>
+                            ) : you.lastCommitWords.length > 0 ? (
                               (() => {
                                 const orderedTiles = orderTilesByWords(
-                                  currentPlayer.keptTiles,
-                                  currentPlayer.lastCommitWords,
+                                  you.keptTiles,
+                                  you.lastCommitWords,
                                 );
-                                const firstWord =
-                                  currentPlayer.lastCommitWords[0] ?? "";
-                                const secondWord =
-                                  currentPlayer.lastCommitWords[1] ?? "";
+                                const firstWord = you.lastCommitWords[0] ?? "";
+                                const secondWord = you.lastCommitWords[1] ?? "";
                                 const firstResult = takeTilesForWord(
                                   orderedTiles,
                                   firstWord,
@@ -910,18 +701,20 @@ export default function Home() {
                                 );
                               })()
                             ) : (
-                              renderTiles(currentPlayer.keptTiles, "md")
+                              renderTiles(you.keptTiles, "md")
                             )}
                           </div>
                         </div>
-                        {drawnTile && (
+                        {(you.drawnTile || you.collectedTile) && (
                           <div className="grid gap-3 sm:grid-cols-2">
                             <div>
                               <div className="text-[10px] uppercase tracking-[0.2em] text-[#7b3b1a]">
                                 Drawn
                               </div>
-                              <div className="mt-2">
-                                {renderTiles([drawnTile], "md")}
+                              <div className="mt-2 text-[#3b2a12]">
+                                {you.drawnTile
+                                  ? renderTiles([you.drawnTile], "md")
+                                  : "N/A"}
                               </div>
                             </div>
                             <div>
@@ -929,8 +722,8 @@ export default function Home() {
                                 Passed
                               </div>
                               <div className="mt-2">
-                                {collectedTile
-                                  ? renderTiles([collectedTile], "md")
+                                {you.collectedTile
+                                  ? renderTiles([you.collectedTile], "md")
                                   : "None"}
                               </div>
                             </div>
@@ -938,7 +731,12 @@ export default function Home() {
                         )}
                       </div>
                     </div>
-                    <div className="grid gap-4 lg:grid-cols-[1.1fr_0.9fr]">
+                    {you.committedThisRound ? (
+                      <div className="rounded-2xl border border-[#5a3d20]/30 bg-[#fff4db] p-4 text-sm text-[#3b2a12]">
+                        Waiting for other players to commit their words...
+                      </div>
+                    ) : (
+                      <div className="grid gap-4">
                       <div className="rounded-2xl border border-[#5a3d20]/30 bg-[#fff4db] p-4">
                         <div className="flex items-center justify-between">
                           <div className="text-xs uppercase tracking-[0.2em] text-[#5a3d20]">
@@ -946,79 +744,38 @@ export default function Home() {
                           </div>
                         </div>
                         <div className="mt-3 flex flex-col gap-3">
-                          <div className="flex flex-wrap gap-2 text-xs uppercase tracking-[0.2em] text-[#3b2a12]">
+                          <div className="grid gap-2 sm:grid-cols-2">
                             <motion.button
                               type="button"
-                              onClick={() => setDrawType("vowel")}
+                              onClick={() => handleDrawWithType("vowel")}
                               whileHover={{ scale: 1.02 }}
                               whileTap={{ scale: 0.96 }}
-                              className={`rounded-full border px-3 py-1 ${
-                                drawType === "vowel"
-                                  ? "border-[#d2682e] bg-[#fff4e6] text-[#7b3b1a]"
-                                  : "border-[#5a3d20]/30 bg-white text-[#3b2a12]"
-                              }`}
-                              disabled={phase !== "draw"}
+                              disabled={!canDraw}
+                              className="rounded-xl bg-[#2b1c0f] px-3 py-2 text-xs font-semibold uppercase tracking-[0.2em] text-[#f7e3b4] shadow-[0_2px_0_#5a3d20] disabled:bg-black/20"
                             >
                               Vowel
                             </motion.button>
                             <motion.button
                               type="button"
-                              onClick={() => setDrawType("consonant")}
+                              onClick={() => handleDrawWithType("consonant")}
                               whileHover={{ scale: 1.02 }}
                               whileTap={{ scale: 0.96 }}
-                              className={`rounded-full border px-3 py-1 ${
-                                drawType === "consonant"
-                                  ? "border-[#d2682e] bg-[#fff4e6] text-[#7b3b1a]"
-                                  : "border-[#5a3d20]/30 bg-white text-[#3b2a12]"
-                              }`}
-                              disabled={phase !== "draw"}
+                              disabled={!canDraw}
+                              className="rounded-xl bg-[#2b1c0f] px-3 py-2 text-xs font-semibold uppercase tracking-[0.2em] text-[#f7e3b4] shadow-[0_2px_0_#5a3d20] disabled:bg-black/20"
                             >
                               Consonant
                             </motion.button>
                           </div>
-                          <motion.button
-                            type="button"
-                            onClick={handleDraw}
-                            disabled={phase !== "draw"}
-                            whileHover={{ scale: phase === "draw" ? 1.02 : 1 }}
-                            whileTap={{ scale: phase === "draw" ? 0.97 : 1 }}
-                            className="rounded-xl bg-[#2b1c0f] px-3 py-2 text-xs font-semibold uppercase tracking-[0.2em] text-[#f7e3b4] shadow-[0_2px_0_#5a3d20] disabled:bg-black/20"
-                          >
-                            Draw tile
-                          </motion.button>
-                          <div className="text-sm text-[#3b2a12]">
-                            {drawnTile &&
-                              <div className="mt-2">
-                                {drawnTile ? renderTiles([drawnTile], "md") : ""}
-                              </div>
-                            }
-                          </div>
                         </div>
                       </div>
-                      <div className="rounded-2xl border border-[#5a3d20]/30 bg-[#fff4db] p-4">
-                        <div className="flex items-center justify-between">
-                          <div className="text-xs uppercase tracking-[0.2em] text-[#5a3d20]">
-                            Passed tile
-                          </div>
-                        </div>
-                        <div className="mt-3 text-sm text-[#3b2a12]">
-                          <div className="mt-2">
-                            {incomingRevealed ? (
-                              collectedTile ? (
-                                renderTiles([collectedTile], "md")
-                              ) : (
-                                "None"
-                              )
-                            ) : (
-                              "N/A"
-                            )}
-                          </div>
-                        </div>
                       </div>
-                    </div>
+                    )}
                   </div>
 
-                  {phase === "commit" && (
+                  {isActive &&
+                    phase !== "setup" &&
+                    !you.committedThisRound &&
+                    you.drawnTile && (
                     <div className="grid gap-4">
                       <div className="grid gap-4 rounded-2xl">
                         <div className="grid gap-3 lg:grid-cols-[1.4fr_0.6fr]">
@@ -1036,7 +793,9 @@ export default function Home() {
                               onKeyDown={(event) => {
                                 if (event.key === "Enter") {
                                   event.preventDefault();
-                                  handleCommit();
+                                  if (canCommit) {
+                                    handleCommit();
+                                  }
                                 }
                               }}
                               placeholder="Word 1"
@@ -1051,7 +810,9 @@ export default function Home() {
                               onKeyDown={(event) => {
                                 if (event.key === "Enter") {
                                   event.preventDefault();
-                                  handleCommit();
+                                  if (canCommit) {
+                                    handleCommit();
+                                  }
                                 }
                               }}
                               placeholder="Word 2"
@@ -1088,18 +849,10 @@ export default function Home() {
                             onClick={handleCommit}
                             whileHover={{ scale: 1.02 }}
                             whileTap={{ scale: 0.97 }}
-                            className="rounded-full bg-[#7b3b1a] px-5 py-2 text-xs font-semibold uppercase tracking-[0.2em] text-[#fff2d6] shadow-[0_2px_0_#5a3d20]"
+                            disabled={!canCommit}
+                            className="rounded-full bg-[#7b3b1a] px-5 py-2 text-xs font-semibold uppercase tracking-[0.2em] text-[#fff2d6] shadow-[0_2px_0_#5a3d20] disabled:bg-black/20"
                           >
                             Commit words
-                          </motion.button>
-                          <motion.button
-                            type="button"
-                            onClick={handleEliminate}
-                            whileHover={{ scale: 1.02 }}
-                            whileTap={{ scale: 0.97 }}
-                            className="rounded-full border border-[#5a3d20]/30 bg-white px-4 py-2 text-xs font-semibold uppercase tracking-[0.2em] text-[#3b2a12]"
-                          >
-                            Give Up
                           </motion.button>
                         </div>
                       </div>
@@ -1110,23 +863,26 @@ export default function Home() {
             </div>
 
             <div className="rounded-3xl border border-[#5a3d20]/40 bg-[linear-gradient(180deg,_#2d1b10,_#1b120a)] p-6 text-[#f7f1e6] shadow-[inset_0_2px_8px_rgba(0,0,0,0.35)]">
-              <div className="text-xs uppercase tracking-[0.2em] text-[#f7e3b4]">
-                Table status
+              <div className="flex items-center justify-between gap-3">
+                <div className="text-xs uppercase tracking-[0.2em] text-[#f7e3b4]">
+                  Table status
+                </div>
+                {phase === "setup" && (
+                  <div className="rounded-full border border-[#f2a04a]/60 bg-[#f2a04a]/20 px-3 py-1 text-[10px] font-semibold uppercase tracking-[0.2em] text-[#f2a04a]">
+                    Game not started
+                  </div>
+                )}
               </div>
               <div className="mt-3 grid gap-4 text-sm">
-                {players.length === 0 ? (
+                {!room || room.players.length === 0 ? (
                   <div className="rounded-2xl border border-white/10 bg-white/5 p-4 text-[#f7e3b4]">
-                    Start a game to see players and incoming tiles.
+                    Join a room to see players.
                   </div>
                 ) : (
-                  players.map((player, index) => (
+                  room.players.map((player) => (
                     <div
                       key={player.id}
-                      className={`rounded-2xl border border-white/10 bg-white/5 p-4 ${
-                        index === currentPlayerIndex
-                          ? "ring-2 ring-[#f2a04a]"
-                          : ""
-                      }`}
+                      className="rounded-2xl border border-white/10 bg-white/5 p-4"
                     >
                       <div className="flex items-center justify-between text-sm">
                         <span className="font-semibold text-[#f7e3b4]">
@@ -1136,18 +892,27 @@ export default function Home() {
                           <span className="text-xs uppercase tracking-[0.2em] text-[#f2a04a]">
                             Eliminated
                           </span>
+                        ) : player.committedThisRound ||
+                          (player.id === you?.id && you?.committedThisRound) ? (
+                          <span className="text-xs uppercase tracking-[0.2em] text-[#a7f2a0]">
+                            Committed
+                          </span>
                         ) : (
                           <span className="text-xs uppercase tracking-[0.2em] text-[#f7e3b4]/70">
-                            Active
+                            Waiting
                           </span>
                         )}
                       </div>
                       <div className="mt-2 text-xs text-[#f7e3b4]">
-                        {player.lastCommitWords.length === 0 ? (
+                        {(player.lastCommitWords.length === 0 &&
+                          !(lastKnownWords[player.id]?.length)) ? (
                           "No words yet"
                         ) : (
                           <div className="grid gap-2">
-                            {player.lastCommitWords.map((word, index) => (
+                            {(player.lastCommitWords.length > 0
+                              ? player.lastCommitWords
+                              : lastKnownWords[player.id] ?? []
+                            ).map((word, index) => (
                               <div key={`${word}-${index}`}>
                                 {renderWordTiles(word)}
                               </div>
@@ -1171,7 +936,7 @@ export default function Home() {
         <section className="grid gap-8 lg:grid-cols-[1.1fr_0.9fr]">
           <div className="rounded-3xl border border-black/10 bg-white/80 p-8 shadow-md backdrop-blur">
             <h2 className="font-display text-2xl text-[#1b1d2b]">
-              The core loop
+              Core loop
             </h2>
             <div className="mt-6 grid gap-4">
               {steps.map((step, index) => (
@@ -1248,6 +1013,33 @@ export default function Home() {
           </div>
         </section>
       </main>
+      <style jsx global>{`
+        @keyframes confetti-fall {
+          0% {
+            transform: translateY(-10vh) rotate(0deg);
+            opacity: 0;
+          }
+          10% {
+            opacity: 1;
+          }
+          100% {
+            transform: translateY(110vh) rotate(360deg);
+            opacity: 0;
+          }
+        }
+
+        .confetti-piece {
+          position: absolute;
+          top: -10vh;
+          width: 10px;
+          height: 14px;
+          border-radius: 3px;
+          opacity: 0;
+          animation-name: confetti-fall;
+          animation-timing-function: ease-in;
+          animation-iteration-count: infinite;
+        }
+      `}</style>
     </div>
   );
 }
