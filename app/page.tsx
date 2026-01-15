@@ -140,6 +140,7 @@ export default function Home() {
     Record<string, string[]>
   >({});
   const soundsRef = useRef<Record<SoundName, Howl> | null>(null);
+  const socketUrl = process.env.NEXT_PUBLIC_SOCKET_URL;
 
   const steps = STEPS;
   const commitments = COMMITMENTS;
@@ -291,7 +292,7 @@ export default function Home() {
   };
 
   useEffect(() => {
-    const nextSocket = io();
+    const nextSocket = socketUrl ? io(socketUrl) : io();
     setSocket(nextSocket);
 
     nextSocket.on("connect", () => {

@@ -34,3 +34,31 @@ You can check out [the Next.js GitHub repository](https://github.com/vercel/next
 The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
 
 Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+
+## Deploy on Railway
+
+This project uses a custom Socket.IO server entry, so Railway should run the Node server directly.
+
+1. Create a new Railway project and connect your GitLab repo.
+2. Set the build command to:
+   ```
+   npm run build
+   ```
+3. Set the start command to:
+   ```
+   npm run start
+   ```
+4. (Optional) Set `NEXT_PUBLIC_SOCKET_URL` to your Railway public URL if you want to force the client to connect to a specific host. Otherwise, it defaults to same-origin.
+
+### Deploy from GitLab CI/CD
+
+If your repo is private on GitLab, you can deploy with GitLab CI/CD and the Railway CLI.
+
+1. Create a Railway project and service, then copy the Project ID and Service ID.
+2. Create a Railway token (Account → Tokens).
+3. In GitLab → Settings → CI/CD → Variables, add:
+   - `RAILWAY_TOKEN` (masked)
+   - `RAILWAY_PROJECT_ID`
+   - `RAILWAY_SERVICE_ID`
+4. Commit the provided `.gitlab-ci.yml` (included in this repo).
+5. Push to `main` to trigger deployment.
