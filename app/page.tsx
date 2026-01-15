@@ -401,6 +401,13 @@ export default function Home() {
     socket.emit("room:join", { code: normalized, name: nameInput });
   };
 
+  const handleQuickplay = () => {
+    if (!socket) {
+      return;
+    }
+    socket.emit("room:quickplay", { name: nameInput });
+  };
+
   const handleRename = () => {
     if (!socket) {
       return;
@@ -538,7 +545,7 @@ export default function Home() {
                         Give Up
                       </motion.button>
                     )}
-                    {phase !== "setup" && isHost && (
+                    {phase !== "setup" && phase !== "complete" && (
                       <motion.button
                         type="button"
                         onClick={handleEndGame}
@@ -546,7 +553,18 @@ export default function Home() {
                         whileTap={{ scale: 0.97 }}
                         className="rounded-full border border-[#7b3b1a]/40 bg-white px-4 py-2 text-xs font-semibold uppercase tracking-[0.2em] text-[#7b3b1a]"
                       >
-                        End game
+                        Leave game
+                      </motion.button>
+                    )}
+                    {phase === "complete" && (
+                      <motion.button
+                        type="button"
+                        onClick={handleEndGame}
+                        whileHover={{ scale: 1.02 }}
+                        whileTap={{ scale: 0.97 }}
+                        className="rounded-full border border-[#7b3b1a]/40 bg-white px-4 py-2 text-xs font-semibold uppercase tracking-[0.2em] text-[#7b3b1a]"
+                      >
+                        Leave game
                       </motion.button>
                     )}
                   </div>
@@ -610,10 +628,19 @@ export default function Home() {
                   <div className="flex flex-wrap gap-3">
                     <motion.button
                       type="button"
-                      onClick={handleCreateRoom}
+                      onClick={handleQuickplay}
                       whileHover={{ scale: 1.02 }}
                       whileTap={{ scale: 0.97 }}
                       className="rounded-full bg-[#2b1c0f] px-5 py-2 text-xs font-semibold uppercase tracking-[0.2em] text-[#f7e3b4] shadow-[0_2px_0_#5a3d20]"
+                    >
+                      Quickplay
+                    </motion.button>
+                    <motion.button
+                      type="button"
+                      onClick={handleCreateRoom}
+                      whileHover={{ scale: 1.02 }}
+                      whileTap={{ scale: 0.97 }}
+                      className="rounded-full border border-[#5a3d20]/40 bg-white px-5 py-2 text-xs font-semibold uppercase tracking-[0.2em] text-[#3b2a12]"
                     >
                       Create room
                     </motion.button>
@@ -734,7 +761,9 @@ export default function Home() {
                     </div>
                     {you.committedThisRound ? (
                       <div className="rounded-2xl border border-[#5a3d20]/30 bg-[#fff4db] p-4 text-sm text-[#3b2a12]">
-                        Waiting for other players to commit their words...
+                        {phase === "complete" && winnerText && !isWinner
+                          ? `Game over. ${winnerText}`
+                          : "Waiting for other players to commit their words..."}
                       </div>
                     ) : (
                       <div className="grid gap-4">

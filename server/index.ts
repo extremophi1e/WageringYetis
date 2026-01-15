@@ -260,6 +260,33 @@ const createRoom = (hostId: string, hostName: string, desiredCode?: string) => {
   return room;
 };
 
+const addPlayerToRoom = (
+  io: IOServer,
+  socket: { id: string; join: (room: string) => void },
+  room: RoomState,
+  name: string,
+) => {
+  if (room.players.some((player) => player.id === socket.id)) {
+    return;
+  }
+  room.players.push({
+    id: socket.id,
+    name: name.trim() || `Player ${room.players.length + 1}`,
+    keptTiles: [],
+    incomingTile: null,
+    drawnTile: null,
+    collectedTile: null,
+    committedThisRound: false,
+    passTile: null,
+    hasLeft: false,
+    eliminatedRound: null,
+    lastCommitWords: [],
+  });
+  socketRoom.set(socket.id, room.code);
+  socket.join(room.code);
+  broadcastRoom(io, room);
+};
+
 const beginRound = (room: RoomState) => {
   room.players.forEach((player) => {
     if (player.eliminatedRound || player.hasLeft) {
@@ -443,24 +470,29 @@ app.prepare().then(() => {
         if (room.players.some((player) => player.id === socket.id)) {
           return;
         }
-        room.players.push({
-          id: socket.id,
-          name: name.trim() || `Player ${room.players.length + 1}`,
-          keptTiles: [],
-          incomingTile: null,
-          drawnTile: null,
-          collectedTile: null,
-          committedThisRound: false,
-          passTile: null,
-          hasLeft: false,
-          eliminatedRound: null,
-          lastCommitWords: [],
-        });
-        socketRoom.set(socket.id, normalized);
-        socket.join(normalized);
-        broadcastRoom(io, room);
+        addPlayerToRoom(io, socket, room, name);
       },
     );
+
+    socket.on("room:quickplay", ({ name }: { name: string }) => {
+      if (socketRoom.has(socket.id)) {
+        socket.emit("room:error", { message: "You are already in a room." });
+        return;
+      }
+      const openRooms = Array.from(rooms.values()).filter(
+        (room) => room.phase === "setup",
+      );
+      if (openRooms.length === 0) {
+        const room = createRoom(socket.id, name.trim() || "Host");
+        socketRoom.set(socket.id, room.code);
+        socket.join(room.code);
+        socket.emit("room:created", { code: room.code });
+        broadcastRoom(io, room);
+        return;
+      }
+      const room = openRooms[Math.floor(Math.random() * openRooms.length)];
+      addPlayerToRoom(io, socket, room, name);
+    });
 
     socket.on("room:rename", ({ name }: { name: string }) => {
       const code = socketRoom.get(socket.id);
