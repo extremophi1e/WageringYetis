@@ -773,10 +773,7 @@ export default function Home() {
                     )}
                   </div>
 
-                  {isActive &&
-                    phase !== "setup" &&
-                    !you.committedThisRound &&
-                    you.drawnTile && (
+                  {isActive && !you.committedThisRound && you.drawnTile && (
                     <div className="grid gap-4">
                       <div className="grid gap-4 rounded-2xl">
                         <div className="grid gap-3 lg:grid-cols-[1.4fr_0.6fr]">
