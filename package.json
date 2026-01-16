@@ -6,7 +6,9 @@
     "dev": "tsx server/index.ts",
     "build": "next build",
     "start": "NODE_ENV=production tsx server/index.ts",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test": "tsx ./tests/index.ts",
+    "coverage": "c8 --all --include=shared/** --include=server/** --reporter=text --reporter=lcov --check-coverage --lines 100 --statements 100 --functions 100 npm run test"
   },
   "dependencies": {
     "framer-motion": "^12.26.2",
@@ -24,6 +26,7 @@
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "c8": "^9.1.0",
     "eslint": "^9",
     "eslint-config-next": "16.1.1",
     "tailwindcss": "^4",
