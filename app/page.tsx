@@ -647,7 +647,7 @@ export default function Home() {
                     <span>
                       {room && phase !== "setup"
                         ? `Round ${room.round}`
-                        : "Waiting for room"}
+                        : "Multiplayer Lobby"}
                     </span>
                     {!connected && (
                       <span className="rounded-full border border-[#5a3d20]/40 bg-[#f7e3b4] px-3 py-1 text-[10px] uppercase tracking-[0.2em] text-[#3b2a12] shadow-[0_2px_0_#b08a55]">
@@ -721,9 +721,6 @@ export default function Home() {
 
               {!room && (
                 <div className="mt-6 grid gap-4 rounded-2xl border border-[#5a3d20]/30 bg-[#fdf5e6] p-4">
-                  <div className="text-xs uppercase tracking-[0.2em] text-[#3b2a12]">
-                    Multiplayer lobby
-                  </div>
                   <div className="grid gap-3 sm:grid-cols-2">
                     <div>
                       <div className="text-[10px] uppercase tracking-[0.2em] text-[#7b3b1a]">
