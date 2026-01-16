@@ -74,7 +74,7 @@ type ClientState = {
   };
 };
 
-const TILE_DISTRIBUTION = [
+const TILE_DISTRIBUTION: Array<{ letter: string; count: number; type: TileType }> = [
   { letter: "A", count: 13, type: "vowel" },
   { letter: "B", count: 3, type: "consonant" },
   { letter: "C", count: 3, type: "consonant" },
