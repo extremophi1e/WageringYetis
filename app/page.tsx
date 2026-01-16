@@ -15,6 +15,8 @@ type PublicPlayer = {
   keptCount: number;
   incomingCount: number;
   committedThisRound: boolean;
+  drawnTile: string | null;
+  collectedTile: string | null;
 };
 
 type RoomPublic = {
@@ -139,7 +141,11 @@ export default function Home() {
   const [lastKnownWords, setLastKnownWords] = useState<
     Record<string, string[]>
   >({});
+  const [confirmAction, setConfirmAction] = useState<
+    "giveup" | "leave" | null
+  >(null);
   const soundsRef = useRef<Record<SoundName, Howl> | null>(null);
+  const playerTokenRef = useRef<string | null>(null);
   const socketUrl = process.env.NEXT_PUBLIC_SOCKET_URL;
 
   const steps = STEPS;
@@ -291,12 +297,54 @@ export default function Home() {
     sound?.play();
   };
 
+  const getPlayerToken = () => {
+    if (playerTokenRef.current) {
+      return playerTokenRef.current;
+    }
+    if (typeof window === "undefined") {
+      return null;
+    }
+    const storageKey = "yetis-player-token";
+    let token = window.localStorage.getItem(storageKey);
+    if (!token) {
+      const fallback = Math.random().toString(36).slice(2);
+      token =
+        typeof crypto !== "undefined" && "randomUUID" in crypto
+          ? crypto.randomUUID()
+          : `player-${fallback}`;
+      window.localStorage.setItem(storageKey, token);
+    }
+    playerTokenRef.current = token;
+    return token;
+  };
+
+  const confirmConfig =
+    confirmAction === "giveup"
+      ? {
+          title: "Give up?",
+          message:
+            "You will be eliminated from this game and can only watch the rest of the round.",
+          confirmLabel: "Give up",
+        }
+      : confirmAction === "leave"
+        ? {
+            title: "Leave game?",
+            message:
+              "You will leave the room and return to the lobby. Another player will host if needed.",
+            confirmLabel: "Leave game",
+          }
+        : null;
+
   useEffect(() => {
     const nextSocket = socketUrl ? io(socketUrl) : io();
     setSocket(nextSocket);
 
     nextSocket.on("connect", () => {
       setConnected(true);
+      const token = getPlayerToken();
+      if (token) {
+        nextSocket.emit("player:reconnect", { token });
+      }
     });
 
     nextSocket.on("disconnect", () => {
@@ -383,9 +431,11 @@ export default function Home() {
       setCommitError("Room code must be at least 4 characters.");
       return;
     }
+    const token = getPlayerToken();
     socket.emit("room:create", {
       name: nameInput,
       code: normalized.length > 0 ? normalized : undefined,
+      token,
     });
   };
 
@@ -398,14 +448,16 @@ export default function Home() {
       setCommitError("Room code must be at least 4 characters.");
       return;
     }
-    socket.emit("room:join", { code: normalized, name: nameInput });
+    const token = getPlayerToken();
+    socket.emit("room:join", { code: normalized, name: nameInput, token });
   };
 
   const handleQuickplay = () => {
     if (!socket) {
       return;
     }
-    socket.emit("room:quickplay", { name: nameInput });
+    const token = getPlayerToken();
+    socket.emit("room:quickplay", { name: nameInput, token });
   };
 
   const handleRename = () => {
@@ -445,11 +497,26 @@ export default function Home() {
     if (!socket) {
       return;
     }
+    setConfirmAction("giveup");
+  };
+
+  const handleConfirmGiveUp = () => {
+    if (!socket) {
+      return;
+    }
     socket.emit("game:giveup");
     playSound("eliminate");
+    setConfirmAction(null);
   };
 
   const handleEndGame = () => {
+    if (!socket) {
+      return;
+    }
+    setConfirmAction("leave");
+  };
+
+  const handleConfirmLeave = () => {
     if (!socket) {
       return;
     }
@@ -457,6 +524,18 @@ export default function Home() {
     setClientState(null);
     setRoomCodeInput("");
     setCommitError(null);
+    setLastKnownWords({});
+    setConfirmAction(null);
+  };
+
+  const handleConfirmAction = () => {
+    if (confirmAction === "giveup") {
+      handleConfirmGiveUp();
+      return;
+    }
+    if (confirmAction === "leave") {
+      handleConfirmLeave();
+    }
   };
 
   return (
@@ -489,6 +568,54 @@ export default function Home() {
           </div>
         </motion.div>
       )}
+      <AnimatePresence>
+        {confirmConfig && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-6"
+          >
+            <motion.div
+              initial={{ y: 20, opacity: 0, scale: 0.98 }}
+              animate={{ y: 0, opacity: 1, scale: 1 }}
+              exit={{ y: 10, opacity: 0, scale: 0.98 }}
+              transition={{ duration: 0.2 }}
+              className="w-full max-w-md rounded-3xl border border-[#5a3d20]/40 bg-[#fdf5e6] p-6 text-[#2b1c0f] shadow-[0_20px_50px_rgba(0,0,0,0.35)]"
+            >
+              <div className="text-xs uppercase tracking-[0.2em] text-[#7b3b1a]">
+                Confirmation
+              </div>
+              <div className="mt-3 text-xl font-semibold">
+                {confirmConfig.title}
+              </div>
+              <p className="mt-2 text-sm text-[#3b2a12]">
+                {confirmConfig.message}
+              </p>
+              <div className="mt-6 flex flex-wrap justify-end gap-3">
+                <motion.button
+                  type="button"
+                  onClick={() => setConfirmAction(null)}
+                  whileHover={{ scale: 1.02 }}
+                  whileTap={{ scale: 0.97 }}
+                  className="rounded-full border border-[#5a3d20]/40 bg-white px-4 py-2 text-xs font-semibold uppercase tracking-[0.2em] text-[#3b2a12]"
+                >
+                  Cancel
+                </motion.button>
+                <motion.button
+                  type="button"
+                  onClick={handleConfirmAction}
+                  whileHover={{ scale: 1.02 }}
+                  whileTap={{ scale: 0.97 }}
+                  className="rounded-full bg-[#7b3b1a] px-4 py-2 text-xs font-semibold uppercase tracking-[0.2em] text-[#fff2d6] shadow-[0_2px_0_#5a3d20]"
+                >
+                  {confirmConfig.confirmLabel}
+                </motion.button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
       <main className="relative mx-auto flex w-full max-w-6xl flex-col gap-16 px-6 py-16 sm:px-10 lg:px-16">
         <header className="flex flex-col gap-8">
           <div className="flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
@@ -733,7 +860,7 @@ export default function Home() {
                             )}
                           </div>
                         </div>
-                        {(you.drawnTile || you.collectedTile) && (
+                        {you.drawnTile && (
                           <div className="grid gap-3 sm:grid-cols-2">
                             <div>
                               <div className="text-[10px] uppercase tracking-[0.2em] text-[#7b3b1a]">
@@ -826,7 +953,7 @@ export default function Home() {
                                 }
                               }}
                               placeholder="Word 1"
-                              className="w-full rounded-lg border border-[#5a3d20]/30 bg-white px-3 py-2 text-sm text-[#2b1c0f] placeholder:text-[#7a5a34]"
+                              className="w-full rounded-lg border border-[#5a3d20]/30 bg-white px-3 py-2 text-sm uppercase text-[#2b1c0f] placeholder:text-[#7a5a34]"
                             />
                             <input
                               type="text"
@@ -843,7 +970,7 @@ export default function Home() {
                                 }
                               }}
                               placeholder="Word 2"
-                              className="w-full rounded-lg border border-[#5a3d20]/30 bg-white px-3 py-2 text-sm text-[#2b1c0f] placeholder:text-[#7a5a34]"
+                              className="w-full rounded-lg border border-[#5a3d20]/30 bg-white px-3 py-2 text-sm uppercase text-[#2b1c0f] placeholder:text-[#7a5a34]"
                             />
                             </div>
                           </div>
@@ -947,6 +1074,26 @@ export default function Home() {
                           </div>
                         )}
                       </div>
+                      {phase === "draw" &&
+                        !player.committedThisRound &&
+                        player.drawnTile && (
+                          <div className="mt-3 grid gap-3 text-[10px] uppercase tracking-[0.2em] text-[#f7e3b4]/70 sm:grid-cols-2">
+                            <div>
+                              <div>Drawn</div>
+                              <div className="mt-2 text-[#f7e3b4]">
+                                {renderTiles([player.drawnTile], "sm")}
+                              </div>
+                            </div>
+                            <div>
+                              <div>Passed</div>
+                              <div className="mt-2 text-[#f7e3b4]">
+                                {player.collectedTile
+                                  ? renderTiles([player.collectedTile], "sm")
+                                  : "None"}
+                              </div>
+                            </div>
+                          </div>
+                        )}
                     </div>
                   ))
                 )}

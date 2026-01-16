@@ -8,6 +8,7 @@ type TileType = "vowel" | "consonant";
 
 type PlayerState = {
   id: string;
+  token: string;
   name: string;
   keptTiles: string[];
   incomingTile: string | null;
@@ -16,6 +17,7 @@ type PlayerState = {
   committedThisRound: boolean;
   passTile: string | null;
   hasLeft: boolean;
+  connected: boolean;
   eliminatedRound: number | null;
   lastCommitWords: string[];
 };
@@ -38,6 +40,8 @@ type PublicPlayer = {
   keptCount: number;
   incomingCount: number;
   committedThisRound: boolean;
+  drawnTile: string | null;
+  collectedTile: string | null;
 };
 
 type RoomPublic = {
@@ -206,6 +210,8 @@ const getAutoAddChoice = (
 
 const rooms = new Map<string, RoomState>();
 const socketRoom = new Map<string, string>();
+const socketToken = new Map<string, string>();
+const tokenRoom = new Map<string, string>();
 const dictionary = new Set<string>();
 const normalizeRoomCode = (code: string) =>
   code.toUpperCase().replace(/[^A-Z0-9]/g, "");
@@ -225,7 +231,12 @@ try {
 const createRoomCode = () =>
   Math.random().toString(36).slice(2, 6).toUpperCase();
 
-const createRoom = (hostId: string, hostName: string, desiredCode?: string) => {
+const createRoom = (
+  hostId: string,
+  hostName: string,
+  desiredCode?: string,
+  token?: string,
+) => {
   let code = desiredCode ? normalizeRoomCode(desiredCode) : createRoomCode();
   if (!code) {
     code = createRoomCode();
@@ -239,6 +250,7 @@ const createRoom = (hostId: string, hostName: string, desiredCode?: string) => {
     players: [
       {
         id: hostId,
+        token: token ?? hostId,
         name: hostName,
         keptTiles: [],
         incomingTile: null,
@@ -247,6 +259,7 @@ const createRoom = (hostId: string, hostName: string, desiredCode?: string) => {
         committedThisRound: false,
         passTile: null,
         hasLeft: false,
+        connected: true,
         eliminatedRound: null,
         lastCommitWords: [],
       },
@@ -265,12 +278,14 @@ const addPlayerToRoom = (
   socket: { id: string; join: (room: string) => void },
   room: RoomState,
   name: string,
+  token?: string,
 ) => {
   if (room.players.some((player) => player.id === socket.id)) {
     return;
   }
   room.players.push({
     id: socket.id,
+    token: token ?? socket.id,
     name: name.trim() || `Player ${room.players.length + 1}`,
     keptTiles: [],
     incomingTile: null,
@@ -279,10 +294,15 @@ const addPlayerToRoom = (
     committedThisRound: false,
     passTile: null,
     hasLeft: false,
+    connected: true,
     eliminatedRound: null,
     lastCommitWords: [],
   });
   socketRoom.set(socket.id, room.code);
+  if (token) {
+    socketToken.set(socket.id, token);
+    tokenRoom.set(token, room.code);
+  }
   socket.join(room.code);
   broadcastRoom(io, room);
 };
@@ -383,6 +403,8 @@ const buildClientState = (room: RoomState, socketId: string): ClientState => {
         keptCount: player.keptTiles.length,
         incomingCount: player.incomingTile ? 1 : 0,
         committedThisRound: player.committedThisRound,
+        drawnTile: player.drawnTile,
+        collectedTile: player.collectedTile,
       })),
       round: room.round,
       phase: room.phase,
@@ -405,6 +427,9 @@ const buildClientState = (room: RoomState, socketId: string): ClientState => {
 const broadcastRoom = (io: IOServer, room: RoomState) => {
   finalizeIfSingleActive(room);
   room.players.forEach((player) => {
+    if (!socketRoom.has(player.id)) {
+      return;
+    }
     io.to(player.id).emit("state:update", buildClientState(room, player.id));
   });
 };
@@ -424,7 +449,7 @@ app.prepare().then(() => {
   io.on("connection", (socket) => {
     socket.on(
       "room:create",
-      ({ name, code }: { name: string; code?: string }) => {
+      ({ name, code, token }: { name: string; code?: string; token?: string }) => {
         const normalized = code ? normalizeRoomCode(code) : "";
         if (normalized && normalized.length < 4) {
           socket.emit("room:error", {
@@ -438,9 +463,18 @@ app.prepare().then(() => {
           });
           return;
         }
-        const room = createRoom(socket.id, name.trim() || "Host", normalized);
+        const room = createRoom(
+          socket.id,
+          name.trim() || "Host",
+          normalized,
+          token ?? socket.id,
+        );
       console.log(`room:create ${room.code} by ${socket.id}`);
       socketRoom.set(socket.id, room.code);
+      if (token) {
+        socketToken.set(socket.id, token);
+        tokenRoom.set(token, room.code);
+      }
       socket.join(room.code);
       socket.emit("room:created", { code: room.code });
       broadcastRoom(io, room);
@@ -449,7 +483,7 @@ app.prepare().then(() => {
 
     socket.on(
       "room:join",
-      ({ code, name }: { code: string; name: string }) => {
+      ({ code, name, token }: { code: string; name: string; token?: string }) => {
         const normalized = normalizeRoomCode(code);
         if (normalized.length < 4) {
           socket.emit("room:error", {
@@ -467,14 +501,29 @@ app.prepare().then(() => {
           });
           return;
         }
+        if (token) {
+          const existingPlayer = room.players.find(
+            (player) => player.token === token,
+          );
+          if (existingPlayer && !existingPlayer.hasLeft) {
+            existingPlayer.id = socket.id;
+            existingPlayer.connected = true;
+            socketRoom.set(socket.id, normalized);
+            socketToken.set(socket.id, token);
+            tokenRoom.set(token, normalized);
+            socket.join(normalized);
+            broadcastRoom(io, room);
+            return;
+          }
+        }
         if (room.players.some((player) => player.id === socket.id)) {
           return;
         }
-        addPlayerToRoom(io, socket, room, name);
+        addPlayerToRoom(io, socket, room, name, token);
       },
     );
 
-    socket.on("room:quickplay", ({ name }: { name: string }) => {
+    socket.on("room:quickplay", ({ name, token }: { name: string; token?: string }) => {
       if (socketRoom.has(socket.id)) {
         socket.emit("room:error", { message: "You are already in a room." });
         return;
@@ -483,15 +532,50 @@ app.prepare().then(() => {
         (room) => room.phase === "setup",
       );
       if (openRooms.length === 0) {
-        const room = createRoom(socket.id, name.trim() || "Host");
+        const room = createRoom(
+          socket.id,
+          name.trim() || "Host",
+          undefined,
+          token ?? socket.id,
+        );
         socketRoom.set(socket.id, room.code);
+        if (token) {
+          socketToken.set(socket.id, token);
+          tokenRoom.set(token, room.code);
+        }
         socket.join(room.code);
         socket.emit("room:created", { code: room.code });
         broadcastRoom(io, room);
         return;
       }
       const room = openRooms[Math.floor(Math.random() * openRooms.length)];
-      addPlayerToRoom(io, socket, room, name);
+      addPlayerToRoom(io, socket, room, name, token);
+    });
+
+    socket.on("player:reconnect", ({ token }: { token?: string }) => {
+      if (!token) {
+        return;
+      }
+      const code = tokenRoom.get(token);
+      if (!code) {
+        return;
+      }
+      const room = rooms.get(code);
+      if (!room) {
+        tokenRoom.delete(token);
+        return;
+      }
+      const player = room.players.find((p) => p.token === token);
+      if (!player) {
+        tokenRoom.delete(token);
+        return;
+      }
+      player.id = socket.id;
+      player.connected = true;
+      socketRoom.set(socket.id, code);
+      socketToken.set(socket.id, token);
+      socket.join(code);
+      broadcastRoom(io, room);
     });
 
     socket.on("room:rename", ({ name }: { name: string }) => {
@@ -782,7 +866,12 @@ app.prepare().then(() => {
         return;
       }
       const room = rooms.get(code);
+      const token = socketToken.get(socket.id);
       socketRoom.delete(socket.id);
+      socketToken.delete(socket.id);
+      if (token) {
+        tokenRoom.delete(token);
+      }
       socket.leave(code);
       if (!room) {
         return;
@@ -803,15 +892,20 @@ app.prepare().then(() => {
         room.players = room.players.filter((player) => player.id !== socket.id);
       }
       if (room.players.length === 0 || room.players.every((p) => p.hasLeft)) {
+        room.players.forEach((player) => {
+          tokenRoom.delete(player.token);
+        });
         rooms.delete(code);
         return;
       }
       if (room.hostId === socket.id) {
-        const nextHost =
-          room.players.find((player) => !player.hasLeft && !player.eliminatedRound) ??
-          room.players.find((player) => !player.hasLeft) ??
-          room.players[0];
-        room.hostId = nextHost.id;
+        if (leavingPlayer?.hasLeft) {
+          const nextHost =
+            room.players.find((player) => !player.hasLeft && !player.eliminatedRound) ??
+            room.players.find((player) => !player.hasLeft) ??
+            room.players[0];
+          room.hostId = nextHost.id;
+        }
       }
       if (!finalizeIfSingleActive(room)) {
         if (
@@ -832,6 +926,7 @@ app.prepare().then(() => {
       }
       const room = rooms.get(code);
       socketRoom.delete(socket.id);
+      socketToken.delete(socket.id);
       if (!room) {
         return;
       }
@@ -839,19 +934,15 @@ app.prepare().then(() => {
       const leavingPlayer = room.players.find(
         (player) => player.id === socket.id,
       );
-      const isActivePhase =
-        room.phase !== "setup" && room.phase !== "complete";
-      if (leavingPlayer && isActivePhase) {
-        leavingPlayer.eliminatedRound = room.round;
-        leavingPlayer.drawnTile = null;
-        leavingPlayer.collectedTile = null;
-        leavingPlayer.passTile = null;
-        leavingPlayer.committedThisRound = true;
-        leavingPlayer.hasLeft = true;
+      if (leavingPlayer) {
+        leavingPlayer.connected = false;
       } else {
         room.players = room.players.filter((player) => player.id !== socket.id);
       }
       if (room.players.length === 0 || room.players.every((p) => p.hasLeft)) {
+        room.players.forEach((player) => {
+          tokenRoom.delete(player.token);
+        });
         console.log(`room:destroy ${code}`);
         rooms.delete(code);
         return;
