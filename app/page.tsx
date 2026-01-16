@@ -736,7 +736,7 @@ const getAutoAddChoice = (
                         Give Up
                       </motion.button>
                     )}
-                    {phase !== "setup" && phase !== "complete" && (
+                    {phase !== "complete" && (
                       <motion.button
                         type="button"
                         onClick={handleEndGame}
