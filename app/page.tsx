@@ -16,7 +16,9 @@ type PublicPlayer = {
   incomingCount: number;
   committedThisRound: boolean;
   drawnTile: string | null;
+  redrawTile: string | null;
   collectedTile: string | null;
+  redrawUsed: boolean;
 };
 
 type RoomPublic = {
@@ -38,8 +40,10 @@ type ClientState = {
     lastCommitWords: string[];
     eliminatedRound: number | null;
     drawnTile: string | null;
+    redrawTile: string | null;
     collectedTile: string | null;
     committedThisRound: boolean;
+    redrawUsed: boolean;
   };
 };
 
@@ -106,6 +110,7 @@ const COMMITMENTS = [
   "Use all previously kept tiles across one or two words.",
   "Single-tile words are always allowed when committing one word.",
   "Scrabble dictionary rules apply for all multi-tile words.",
+  "Once per game, you may redraw to gain a second drawn tile to choose from.",
 ];
 
 const SOUND_FILES: Record<SoundName, string> = {
@@ -174,6 +179,13 @@ export default function Home() {
   const isActive = Boolean(you && !you.eliminatedRound);
   const hasDrawn = Boolean(you?.drawnTile);
   const canDraw = Boolean(isActive && phase === "draw" && !hasDrawn);
+  const canRedraw = Boolean(
+    isActive &&
+      phase === "draw" &&
+      hasDrawn &&
+      !you?.committedThisRound &&
+      !you?.redrawUsed,
+  );
   const canCommit = Boolean(
     isActive && phase === "draw" && hasDrawn && !you?.committedThisRound,
   );
@@ -233,61 +245,105 @@ export default function Home() {
     return { picked, remaining };
   };
 
-  const getAutoAddChoice = (
-    wordInputs: string[],
-    keptTiles: string[],
-    drawn: string | null,
-    collected: string | null,
-  ) => {
-    const trimmedWords = wordInputs
-      .map(normalizeWord)
-      .filter((word) => word.length > 0);
-    const usedCounts = countLetters(trimmedWords.join("").split(""));
-    const keptCounts = countLetters(keptTiles);
+const getAutoAddChoice = (
+  wordInputs: string[],
+  keptTiles: string[],
+  drawn: string | null,
+  redraw: string | null,
+  collected: string | null,
+) => {
+  const trimmedWords = wordInputs
+    .map(normalizeWord)
+    .filter((word) => word.length > 0);
+  const usedCounts = countLetters(trimmedWords.join("").split(""));
+  const keptCounts = countLetters(keptTiles);
 
-    if (drawn && collected && drawn === collected) {
-      return (usedCounts[drawn] ?? 0) > (keptCounts[drawn] ?? 0)
-        ? "drawn"
-        : "none";
+  let extraLetter: string | null = null;
+  let extraTotal = 0;
+  Object.keys(usedCounts).forEach((letter) => {
+    const diff = (usedCounts[letter] ?? 0) - (keptCounts[letter] ?? 0);
+    if (diff > 0) {
+      extraTotal += diff;
+      if (diff > 1) {
+        extraLetter = null;
+        extraTotal = 2;
+        return;
+      }
+      if (extraLetter && extraLetter !== letter) {
+        extraLetter = null;
+        extraTotal = 2;
+        return;
+      }
+      extraLetter = letter;
     }
-
-    const usesDrawn =
-      drawn && (usedCounts[drawn] ?? 0) > (keptCounts[drawn] ?? 0);
-    const usesCollected =
-      collected && (usedCounts[collected] ?? 0) > (keptCounts[collected] ?? 0);
-
-    if (usesDrawn && usesCollected) {
-      return "both";
-    }
-    if (usesDrawn) {
-      return "drawn";
-    }
-    if (usesCollected) {
-      return "collected";
-    }
+  });
+  if (extraTotal !== 1 || !extraLetter) {
     return "none";
-  };
+  }
+  const candidates: Array<"drawn" | "redraw" | "collected"> = [];
+  if (drawn === extraLetter) {
+    candidates.push("drawn");
+  }
+  if (redraw === extraLetter) {
+    candidates.push("redraw");
+  }
+  if (collected === extraLetter) {
+    candidates.push("collected");
+  }
+  if (candidates.length === 0) {
+    return "none";
+  }
+  if (candidates.includes("drawn")) {
+    return "drawn";
+  }
+  if (candidates.includes("redraw")) {
+    return "redraw";
+  }
+  return "collected";
+};
 
   const autoAddChoice = you
     ? getAutoAddChoice(
         words,
         you.keptTiles,
         you.drawnTile,
+        you.redrawTile,
         you.collectedTile,
       )
     : "none";
+  const resolvePassTile = (
+    choice: "drawn" | "redraw" | "collected" | "none",
+    drawn: string | null,
+    redraw: string | null,
+    collected: string | null,
+  ) => {
+    if (choice === "collected") {
+      return drawn ?? redraw ?? null;
+    }
+    if (choice === "drawn") {
+      return collected ?? redraw ?? null;
+    }
+    if (choice === "redraw") {
+      return collected ?? drawn ?? null;
+    }
+    return null;
+  };
   const autoAddTile =
     autoAddChoice === "drawn"
       ? you?.drawnTile ?? null
-      : autoAddChoice === "collected"
-        ? you?.collectedTile ?? null
-        : null;
-  const autoPassTile =
-    autoAddChoice === "drawn"
-      ? you?.collectedTile ?? null
-      : autoAddChoice === "collected"
-        ? you?.drawnTile ?? null
-        : null;
+      : autoAddChoice === "redraw"
+        ? you?.redrawTile ?? null
+        : autoAddChoice === "collected"
+          ? you?.collectedTile ?? null
+          : null;
+  const autoPassTile = you
+    ? resolvePassTile(
+        autoAddChoice,
+        you.drawnTile,
+        you.redrawTile,
+        you.collectedTile,
+      )
+    : null;
 
   const playSound = (name: SoundName) => {
     if (!soundEnabled) {
@@ -480,6 +536,14 @@ export default function Home() {
       return;
     }
     socket.emit("game:draw", { type });
+    playSound("draw");
+  };
+
+  const handleRedraw = () => {
+    if (!socket) {
+      return;
+    }
+    socket.emit("game:redraw");
     playSound("draw");
   };
 
@@ -858,7 +922,11 @@ export default function Home() {
                           </div>
                         </div>
                         {you.drawnTile && (
-                          <div className="grid gap-3 sm:grid-cols-2">
+                          <div
+                            className={`grid gap-3 ${
+                              you.redrawTile ? "sm:grid-cols-3" : "sm:grid-cols-2"
+                            }`}
+                          >
                             <div>
                               <div className="text-[10px] uppercase tracking-[0.2em] text-[#7b3b1a]">
                                 Drawn
@@ -869,6 +937,16 @@ export default function Home() {
                                   : "N/A"}
                               </div>
                             </div>
+                            {you.redrawTile && (
+                              <div>
+                                <div className="text-[10px] uppercase tracking-[0.2em] text-[#7b3b1a]">
+                                  Redraw
+                                </div>
+                                <div className="mt-2 text-[#3b2a12]">
+                                  {renderTiles([you.redrawTile], "md")}
+                                </div>
+                              </div>
+                            )}
                             <div>
                               <div className="text-[10px] uppercase tracking-[0.2em] text-[#7b3b1a]">
                                 Passed
@@ -896,6 +974,16 @@ export default function Home() {
                           <div className="text-xs uppercase tracking-[0.2em] text-[#5a3d20]">
                             Draw
                           </div>
+                          <motion.button
+                            type="button"
+                            onClick={handleRedraw}
+                            whileHover={{ scale: 1.02 }}
+                            whileTap={{ scale: 0.96 }}
+                            disabled={!canRedraw}
+                            className="rounded-full border border-[#5a3d20]/40 bg-white px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.2em] text-[#3b2a12] disabled:cursor-not-allowed disabled:border-[#5a3d20]/20 disabled:bg-white/60 disabled:text-[#3b2a12]/40"
+                          >
+                            Redraw
+                          </motion.button>
                         </div>
                         <div className="mt-3 flex flex-col gap-3">
                           <div className="grid gap-2 sm:grid-cols-2">
@@ -1074,13 +1162,25 @@ export default function Home() {
                       {phase === "draw" &&
                         !player.committedThisRound &&
                         player.drawnTile && (
-                          <div className="mt-3 grid gap-3 text-[10px] uppercase tracking-[0.2em] text-[#f7e3b4]/70 sm:grid-cols-2">
+                          <div
+                            className={`mt-3 grid gap-3 text-[10px] uppercase tracking-[0.2em] text-[#f7e3b4]/70 ${
+                              player.redrawTile ? "sm:grid-cols-3" : "sm:grid-cols-2"
+                            }`}
+                          >
                             <div>
                               <div>Drawn</div>
                               <div className="mt-2 text-[#f7e3b4]">
                                 {renderTiles([player.drawnTile], "sm")}
                               </div>
                             </div>
+                            {player.redrawTile && (
+                              <div>
+                                <div>Redraw</div>
+                                <div className="mt-2 text-[#f7e3b4]">
+                                  {renderTiles([player.redrawTile], "sm")}
+                                </div>
+                              </div>
+                            )}
                             <div>
                               <div>Passed</div>
                               <div className="mt-2 text-[#f7e3b4]">

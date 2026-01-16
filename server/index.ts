@@ -13,11 +13,13 @@ type PlayerState = {
   keptTiles: string[];
   incomingTile: string | null;
   drawnTile: string | null;
+  redrawTile: string | null;
   collectedTile: string | null;
   committedThisRound: boolean;
   passTile: string | null;
   hasLeft: boolean;
   connected: boolean;
+  redrawUsed: boolean;
   eliminatedRound: number | null;
   lastCommitWords: string[];
 };
@@ -41,7 +43,9 @@ type PublicPlayer = {
   incomingCount: number;
   committedThisRound: boolean;
   drawnTile: string | null;
+  redrawTile: string | null;
   collectedTile: string | null;
+  redrawUsed: boolean;
 };
 
 type RoomPublic = {
@@ -63,8 +67,10 @@ type ClientState = {
     lastCommitWords: string[];
     eliminatedRound: number | null;
     drawnTile: string | null;
+    redrawTile: string | null;
     collectedTile: string | null;
     committedThisRound: boolean;
+    redrawUsed: boolean;
   };
 };
 
@@ -97,6 +103,13 @@ const TILE_DISTRIBUTION = [
   { letter: "Z", count: 2, type: "consonant" },
 ];
 
+const LETTER_TYPES = TILE_DISTRIBUTION.reduce<Record<string, TileType>>(
+  (acc, tile) => {
+    acc[tile.letter] = tile.type;
+    return acc;
+  },
+  {},
+);
 
 const createBag = () =>
   TILE_DISTRIBUTION.reduce<Record<string, number>>((acc, tile) => {
@@ -177,6 +190,7 @@ const getAutoAddChoice = (
   wordInputs: string[],
   keptTiles: string[],
   drawn: string | null,
+  redraw: string | null,
   collected: string | null,
 ) => {
   const trimmedWords = wordInputs
@@ -185,27 +199,48 @@ const getAutoAddChoice = (
   const usedCounts = countLetters(trimmedWords.join("").split(""));
   const keptCounts = countLetters(keptTiles);
 
-  if (drawn && collected && drawn === collected) {
-    return (usedCounts[drawn] ?? 0) > (keptCounts[drawn] ?? 0)
-      ? "drawn"
-      : "none";
+  let extraLetter: string | null = null;
+  let extraTotal = 0;
+  Object.keys(usedCounts).forEach((letter) => {
+    const diff = (usedCounts[letter] ?? 0) - (keptCounts[letter] ?? 0);
+    if (diff > 0) {
+      extraTotal += diff;
+      if (diff > 1) {
+        extraLetter = null;
+        extraTotal = 2;
+        return;
+      }
+      if (extraLetter && extraLetter !== letter) {
+        extraLetter = null;
+        extraTotal = 2;
+        return;
+      }
+      extraLetter = letter;
+    }
+  });
+  if (extraTotal !== 1 || !extraLetter) {
+    return "none";
   }
-
-  const usesDrawn =
-    drawn && (usedCounts[drawn] ?? 0) > (keptCounts[drawn] ?? 0);
-  const usesCollected =
-    collected && (usedCounts[collected] ?? 0) > (keptCounts[collected] ?? 0);
-
-  if (usesDrawn && usesCollected) {
-    return "both";
+  const candidates: Array<"drawn" | "redraw" | "collected"> = [];
+  if (drawn === extraLetter) {
+    candidates.push("drawn");
   }
-  if (usesDrawn) {
+  if (redraw === extraLetter) {
+    candidates.push("redraw");
+  }
+  if (collected === extraLetter) {
+    candidates.push("collected");
+  }
+  if (candidates.length === 0) {
+    return "none";
+  }
+  if (candidates.includes("drawn")) {
     return "drawn";
   }
-  if (usesCollected) {
-    return "collected";
+  if (candidates.includes("redraw")) {
+    return "redraw";
   }
-  return "none";
+  return "collected";
 };
 
 const rooms = new Map<string, RoomState>();
@@ -255,11 +290,13 @@ const createRoom = (
         keptTiles: [],
         incomingTile: null,
         drawnTile: null,
+        redrawTile: null,
         collectedTile: null,
         committedThisRound: false,
         passTile: null,
         hasLeft: false,
         connected: true,
+        redrawUsed: false,
         eliminatedRound: null,
         lastCommitWords: [],
       },
@@ -290,11 +327,13 @@ const addPlayerToRoom = (
     keptTiles: [],
     incomingTile: null,
     drawnTile: null,
+    redrawTile: null,
     collectedTile: null,
     committedThisRound: false,
     passTile: null,
     hasLeft: false,
     connected: true,
+    redrawUsed: false,
     eliminatedRound: null,
     lastCommitWords: [],
   });
@@ -313,6 +352,7 @@ const beginRound = (room: RoomState) => {
       return;
     }
     player.drawnTile = null;
+    player.redrawTile = null;
     player.collectedTile = player.incomingTile;
     player.incomingTile = null;
     player.committedThisRound = false;
@@ -404,7 +444,9 @@ const buildClientState = (room: RoomState, socketId: string): ClientState => {
         incomingCount: player.incomingTile ? 1 : 0,
         committedThisRound: player.committedThisRound,
         drawnTile: player.drawnTile,
+        redrawTile: player.redrawTile,
         collectedTile: player.collectedTile,
+        redrawUsed: player.redrawUsed,
       })),
       round: room.round,
       phase: room.phase,
@@ -418,8 +460,10 @@ const buildClientState = (room: RoomState, socketId: string): ClientState => {
       lastCommitWords: you.lastCommitWords,
       eliminatedRound: you.eliminatedRound,
       drawnTile: you.drawnTile,
+      redrawTile: you.redrawTile,
       collectedTile: you.collectedTile,
       committedThisRound: you.committedThisRound,
+      redrawUsed: you.redrawUsed,
     },
   };
 };
@@ -616,20 +660,22 @@ app.prepare().then(() => {
         return;
       }
       let nextBag = createBag();
-      room.players = activePlayers.map((player) => {
-        return {
-          ...player,
-          keptTiles: [],
-          incomingTile: null,
-          drawnTile: null,
-          collectedTile: null,
-          committedThisRound: false,
-          passTile: null,
-          hasLeft: false,
-          eliminatedRound: null,
-          lastCommitWords: [],
-        };
-      });
+        room.players = activePlayers.map((player) => {
+          return {
+            ...player,
+            keptTiles: [],
+            incomingTile: null,
+            drawnTile: null,
+            redrawTile: null,
+            collectedTile: null,
+            committedThisRound: false,
+            passTile: null,
+            hasLeft: false,
+            eliminatedRound: null,
+            lastCommitWords: [],
+            redrawUsed: false,
+          };
+        });
       room.players.forEach((player) => {
         if (player.eliminatedRound) {
           return;
@@ -680,6 +726,53 @@ app.prepare().then(() => {
       broadcastRoom(io, room);
     });
 
+    socket.on("game:redraw", () => {
+      const code = socketRoom.get(socket.id);
+      if (!code) {
+        return;
+      }
+      const room = rooms.get(code);
+      if (!room) {
+        return;
+      }
+      const current = room.players.find((player) => player.id === socket.id);
+      if (!current || current.eliminatedRound || current.hasLeft) {
+        return;
+      }
+      if (room.phase !== "draw") {
+        return;
+      }
+      if (current.committedThisRound) {
+        return;
+      }
+      if (!current.drawnTile) {
+        socket.emit("room:error", { message: "Draw a tile first." });
+        return;
+      }
+      if (current.redrawTile) {
+        socket.emit("room:error", { message: "Redraw already drawn." });
+        return;
+      }
+      if (current.redrawUsed) {
+        socket.emit("room:error", { message: "Redraw already used." });
+        return;
+      }
+      const previousType = LETTER_TYPES[current.drawnTile];
+      if (!previousType) {
+        socket.emit("room:error", { message: "Unable to redraw that tile." });
+        return;
+      }
+      const nextTile = drawRandomTile(room.bag, previousType);
+      if (!nextTile) {
+        socket.emit("room:error", { message: "No tiles left in that pool." });
+        return;
+      }
+      room.bag[nextTile] -= 1;
+      current.redrawTile = nextTile;
+      current.redrawUsed = true;
+      broadcastRoom(io, room);
+    });
+
     socket.on(
       "game:commit",
       ({ words }: { words: string[] }) => {
@@ -727,15 +820,9 @@ app.prepare().then(() => {
           trimmedWords,
           current.keptTiles,
           current.drawnTile,
+          current.redrawTile,
           current.collectedTile,
         );
-        if (choice === "both") {
-          socket.emit("room:error", {
-            message:
-              "You must use either the drawn tile or the passed tile but not both.",
-          });
-          return;
-        }
         if (choice === "none") {
           socket.emit("room:error", {
             message: "Your commit must include the new tile.",
@@ -743,7 +830,11 @@ app.prepare().then(() => {
           return;
         }
         const addTile =
-          choice === "drawn" ? current.drawnTile : current.collectedTile;
+          choice === "drawn"
+            ? current.drawnTile
+            : choice === "redraw"
+              ? current.redrawTile
+              : current.collectedTile;
         if (!addTile) {
           socket.emit("room:error", {
             message: "Your commit must include the new tile.",
@@ -783,13 +874,33 @@ app.prepare().then(() => {
           return;
         }
 
-        const passedTile =
-          choice === "drawn" ? current.collectedTile : current.drawnTile;
+        let passedTile: string | null = null;
+        let discardedTile: string | null = null;
+        if (choice === "collected") {
+          passedTile = current.drawnTile ?? current.redrawTile;
+          if (current.redrawTile && passedTile !== current.redrawTile) {
+            discardedTile = current.redrawTile;
+          }
+        } else if (choice === "drawn") {
+          passedTile = current.collectedTile ?? current.redrawTile;
+          if (current.redrawTile && passedTile !== current.redrawTile) {
+            discardedTile = current.redrawTile;
+          }
+        } else if (choice === "redraw") {
+          passedTile = current.collectedTile ?? current.drawnTile;
+          if (current.drawnTile && passedTile !== current.drawnTile) {
+            discardedTile = current.drawnTile;
+          }
+        }
+        if (discardedTile) {
+          room.bag[discardedTile] = (room.bag[discardedTile] ?? 0) + 1;
+        }
         current.keptTiles = [...current.keptTiles, addTile];
         current.lastCommitWords = trimmedWords;
         current.passTile = passedTile;
         current.committedThisRound = true;
         current.drawnTile = null;
+        current.redrawTile = null;
         current.collectedTile = null;
         if (checkRoundComplete(room)) {
           resolveRound(room);
@@ -850,12 +961,14 @@ app.prepare().then(() => {
           keptTiles: [],
           incomingTile: null,
           drawnTile: null,
+          redrawTile: null,
           collectedTile: null,
           committedThisRound: false,
           passTile: null,
           hasLeft: false,
           eliminatedRound: null,
           lastCommitWords: [],
+          redrawUsed: false,
         }));
       broadcastRoom(io, room);
     });
