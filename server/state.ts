@@ -10,7 +10,7 @@ export const dictionary = new Set<string>();
 
 export const loadDictionary = () => {
   try {
-    const dictPath = path.join(process.cwd(), "server", "data", "scrabble.txt");
+    const dictPath = path.join(process.cwd(), "data", "scrabble.txt");
     const content = fs.readFileSync(dictPath, "utf-8");
     content
       .split(/\r?\n/)

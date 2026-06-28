@@ -436,6 +436,16 @@ resetServerState();
   }
   dictionary.add("OK");
   host7.socket.handlers["game:commit"]({ words: ["ZZ"] });
+  assert.equal(
+    host7.socket.emitted.at(-1)?.event,
+    "room:error",
+    "game:commit rejects multi-letter words not in the dictionary",
+  );
+  assert.equal(
+    player7?.committedThisRound,
+    false,
+    "game:commit does not commit rejected words",
+  );
   dictionary.clear();
 
   resetServerState();
